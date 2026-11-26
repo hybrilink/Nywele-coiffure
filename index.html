@@ -1056,26 +1056,44 @@ function messageGps(err) {
   if (err && err.code === 3) return 'Le GPS ne répond pas. Sortez à découvert et réessayez.';
   return 'Position introuvable : activez le GPS (localisation) du téléphone.';
 }
-/* Suit la position en continu ; renvoie une fonction pour arrêter */
+/* Suivi GPS résilient : mesures fraîches, watchdog, relance après erreurs et retour en premier plan. */
 function suivreGps(surPosition, surErreur) {
   if (!navigator.geolocation) { surErreur && surErreur(new Error(messageGps())); return () => {}; }
-  const lire = p => ({ lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), cap: p.coords.heading, vitesse: p.coords.speed,
-    age: p.timestamp ? Date.now() - p.timestamp : 0 });
-  let actif = true, dernierRecu = 0, enErreur = false;
-  // Toute mesure reçue efface une alerte affichée
-  const recu = p => { if (!actif) return; dernierRecu = Date.now(); surPosition(lire(p)); if (enErreur) { enErreur = false; surErreur && surErreur(null); } };
-  // Un refus est signalé tout de suite ; « position momentanément indisponible » (fréquent à l'intérieur ou téléphone immobile)
-  // seulement si aucune position n'est arrivée depuis 30 s
+  const lire = p => ({ lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), cap: p.coords.heading, vitesse: p.coords.speed, age: p.timestamp ? Math.max(0, Date.now() - p.timestamp) : 0 });
+  let actif = true, watch = null, dernierRecu = 0, enErreur = false, relance = null, watchdog = null, demande = null;
+  const nettoyerWatch = () => { if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; } };
   const erreur = e => {
-    if (!actif || !surErreur) return;
-    if (e && e.code !== 1 && Date.now() - dernierRecu < 30000) return;
-    enErreur = true; surErreur(new Error(messageGps(e)));
+    if (!actif) return;
+    if (e && e.code === 1) { enErreur = true; surErreur && surErreur(new Error(messageGps(e))); return; }
+    if (!dernierRecu || Date.now() - dernierRecu > 30000) { enErreur = true; surErreur && surErreur(new Error(messageGps(e))); }
+    nettoyerWatch();
+    clearTimeout(relance); relance = setTimeout(lancer, 5000);
   };
-  // Au lancement, on demande tout de suite une mesure neuve (certains téléphones donnent d'abord leur ancienne position)
-  navigator.geolocation.getCurrentPosition(recu, e => { if (e && e.code === 1) erreur(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
-  // Suivi continu sans délai maximum : un téléphone immobile peut rester longtemps sans nouvelle mesure, ce n'est pas une panne
-  const id = navigator.geolocation.watchPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0 });
-  return () => { actif = false; navigator.geolocation.clearWatch(id); };
+  const recu = p => {
+    if (!actif) return;
+    const d = lire(p); if (!isFinite(d.lat) || !isFinite(d.lng) || d.precision <= 0 || d.age > 30000) return;
+    dernierRecu = Date.now(); surPosition(d);
+    if (enErreur) { enErreur = false; surErreur && surErreur(null); }
+  };
+  function surveillerSilence() {
+    clearTimeout(watchdog); watchdog = setTimeout(() => {
+      if (actif && (!dernierRecu || Date.now() - dernierRecu > 45000)) { enErreur = true; surErreur && surErreur(new Error('GPS silencieux. Vérifiez la localisation et la connexion, puis réessayez.')); lancer(); }
+      else if (actif) surveillerSilence();
+    }, 45000);
+  }
+  function lancer() {
+    if (!actif) return;
+    nettoyerWatch(); clearTimeout(relance);
+    try { watch = navigator.geolocation.watchPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 25000 }); }
+    catch(e) { erreur(e); }
+    // En l'absence de mesure, on redémarre périodiquement la demande GPS.
+    surveillerSilence();
+  }
+  const auPremierPlan = () => { if (!document.hidden && actif) { dernierRecu = 0; lancer(); navigator.geolocation.getCurrentPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } };
+  document.addEventListener('visibilitychange', auPremierPlan);
+  lancer();
+  navigator.geolocation.getCurrentPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  return () => { actif = false; nettoyerWatch(); clearTimeout(relance); clearTimeout(watchdog); document.removeEventListener('visibilitychange', auPremierPlan); };
 }
 /* Filtre de la position (comme Fikisha), pensé pour ne JAMAIS garder une fausse position :
    - une mesure ancienne gardée en mémoire par le téléphone (plus de 30 s) est ignorée ;
