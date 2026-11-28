@@ -889,6 +889,21 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: #ff7a1a
 .marque .logo { background: #fff !important; box-shadow: 0 0 0 1px #e4e7ec, 0 6px 16px rgba(28,36,48,.12) !important; overflow: hidden; }
 .marque .logo img { width: 100% !important; height: 100% !important; border-radius: 0 !important; }
 .appel-photo img { width: 100% !important; height: 100% !important; object-fit: cover; }
+
+/* ===== v17 : réalisations par catégorie ===== */
+.groupe-st { margin: 0 0 22px; }
+.groupe-st h3 { display: flex; align-items: center; gap: 8px; margin: 0 18px 10px; font-size: 19px; color: var(--bleu); }
+.groupe-st h3 > i { color: var(--jaune); }
+.groupe-st.a-classer h3 > i { color: var(--rouge); }
+.cpt-cat { margin-left: auto; background: var(--bleu-clair); color: var(--bleu); border-radius: 10px; padding: 3px 10px; font-size: 14px; font-weight: 700; }
+.cpt-cat.plein { background: var(--jaune); color: var(--bleu); }
+.nom-real { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.2; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.choix-cat { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.choix-cat button { min-height: 58px; border-radius: 14px; background: #f4f6f9; border: 2px solid transparent; font-size: 17px; font-weight: 600; color: var(--bleu);
+  display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 6px; }
+.choix-cat button small { flex-basis: 100%; text-align: center; font-size: 12.5px; font-weight: 500; color: var(--gris); margin-top: -4px; }
+.choix-cat button.actif { border-color: var(--jaune); background: var(--jaune-clair); }
+.choix-cat button:disabled { opacity: .45; }
 </style>
 </head>
 <body>
@@ -1056,44 +1071,26 @@ function messageGps(err) {
   if (err && err.code === 3) return 'Le GPS ne répond pas. Sortez à découvert et réessayez.';
   return 'Position introuvable : activez le GPS (localisation) du téléphone.';
 }
-/* Suivi GPS résilient : mesures fraîches, watchdog, relance après erreurs et retour en premier plan. */
+/* Suit la position en continu ; renvoie une fonction pour arrêter */
 function suivreGps(surPosition, surErreur) {
   if (!navigator.geolocation) { surErreur && surErreur(new Error(messageGps())); return () => {}; }
-  const lire = p => ({ lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), cap: p.coords.heading, vitesse: p.coords.speed, age: p.timestamp ? Math.max(0, Date.now() - p.timestamp) : 0 });
-  let actif = true, watch = null, dernierRecu = 0, enErreur = false, relance = null, watchdog = null, demande = null;
-  const nettoyerWatch = () => { if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; } };
+  const lire = p => ({ lat: p.coords.latitude, lng: p.coords.longitude, precision: Math.round(p.coords.accuracy), cap: p.coords.heading, vitesse: p.coords.speed,
+    age: p.timestamp ? Date.now() - p.timestamp : 0 });
+  let actif = true, dernierRecu = 0, enErreur = false;
+  // Toute mesure reçue efface une alerte affichée
+  const recu = p => { if (!actif) return; dernierRecu = Date.now(); surPosition(lire(p)); if (enErreur) { enErreur = false; surErreur && surErreur(null); } };
+  // Un refus est signalé tout de suite ; « position momentanément indisponible » (fréquent à l'intérieur ou téléphone immobile)
+  // seulement si aucune position n'est arrivée depuis 30 s
   const erreur = e => {
-    if (!actif) return;
-    if (e && e.code === 1) { enErreur = true; surErreur && surErreur(new Error(messageGps(e))); return; }
-    if (!dernierRecu || Date.now() - dernierRecu > 30000) { enErreur = true; surErreur && surErreur(new Error(messageGps(e))); }
-    nettoyerWatch();
-    clearTimeout(relance); relance = setTimeout(lancer, 5000);
+    if (!actif || !surErreur) return;
+    if (e && e.code !== 1 && Date.now() - dernierRecu < 30000) return;
+    enErreur = true; surErreur(new Error(messageGps(e)));
   };
-  const recu = p => {
-    if (!actif) return;
-    const d = lire(p); if (!isFinite(d.lat) || !isFinite(d.lng) || d.precision <= 0 || d.age > 30000) return;
-    dernierRecu = Date.now(); surPosition(d);
-    if (enErreur) { enErreur = false; surErreur && surErreur(null); }
-  };
-  function surveillerSilence() {
-    clearTimeout(watchdog); watchdog = setTimeout(() => {
-      if (actif && (!dernierRecu || Date.now() - dernierRecu > 45000)) { enErreur = true; surErreur && surErreur(new Error('GPS silencieux. Vérifiez la localisation et la connexion, puis réessayez.')); lancer(); }
-      else if (actif) surveillerSilence();
-    }, 45000);
-  }
-  function lancer() {
-    if (!actif) return;
-    nettoyerWatch(); clearTimeout(relance);
-    try { watch = navigator.geolocation.watchPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 25000 }); }
-    catch(e) { erreur(e); }
-    // En l'absence de mesure, on redémarre périodiquement la demande GPS.
-    surveillerSilence();
-  }
-  const auPremierPlan = () => { if (!document.hidden && actif) { dernierRecu = 0; lancer(); navigator.geolocation.getCurrentPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } };
-  document.addEventListener('visibilitychange', auPremierPlan);
-  lancer();
-  navigator.geolocation.getCurrentPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
-  return () => { actif = false; nettoyerWatch(); clearTimeout(relance); clearTimeout(watchdog); document.removeEventListener('visibilitychange', auPremierPlan); };
+  // Au lancement, on demande tout de suite une mesure neuve (certains téléphones donnent d'abord leur ancienne position)
+  navigator.geolocation.getCurrentPosition(recu, e => { if (e && e.code === 1) erreur(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  // Suivi continu sans délai maximum : un téléphone immobile peut rester longtemps sans nouvelle mesure, ce n'est pas une panne
+  const id = navigator.geolocation.watchPosition(recu, erreur, { enableHighAccuracy: true, maximumAge: 0 });
+  return () => { actif = false; navigator.geolocation.clearWatch(id); };
 }
 /* Filtre de la position (comme Fikisha), pensé pour ne JAMAIS garder une fausse position :
    - une mesure ancienne gardée en mémoire par le téléphone (plus de 30 s) est ignorée ;
@@ -1868,7 +1865,17 @@ function guideVocal() {
 }
 
 /* ---------- Images : compression, envoi, lecture du texte (OCR) ---------- */
-function compresser(fichier, max = 1400, qualite = 0.82) {
+async function compresser(fichier, max = 1400, qualite = 0.82) {
+  if (window.createImageBitmap) {
+    try {
+      const bm = await createImageBitmap(fichier, { imageOrientation: 'from-image' });
+      const k = Math.min(1, max / Math.max(bm.width, bm.height));
+      const c = document.createElement('canvas'); c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
+      c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close();
+      const b = await new Promise(ok => c.toBlob(ok, 'image/jpeg', qualite));
+      if (b) return b;
+    } catch (_) { /* on essaie la méthode classique */ }
+  }
   return new Promise((ok, ko) => {
     const img = new Image(), url = URL.createObjectURL(fichier);
     img.onload = () => {
@@ -1886,12 +1893,23 @@ async function envoyerImage(bucket, chemin, blob) {
   if (error) throw new Error('Envoi de la photo impossible : ' + nettoyer(error.message));
   return chemin;
 }
-function choisirPhoto(camera = 'environment') {
+/* Choix d'un fichier. Sur iPhone, un sélecteur qui n'est pas posé dans la page peut être effacé par Safari
+   pendant que l'on choisit la photo : le choix est alors perdu sans message. On le pose donc dans la page. */
+function choisirFichier(accept, capture = null) {
   return new Promise(ok => {
-    const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', camera);
-    i.onchange = () => ok(i.files[0] || null); i.click();
+    document.querySelectorAll('input.choix-fichier').forEach(x => x.remove());
+    const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.className = 'choix-fichier';
+    if (capture) i.setAttribute('capture', capture);
+    i.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+    let fini = false;
+    const fin = f => { if (fini) return; fini = true; ok(f); setTimeout(() => i.remove(), 1500); };
+    i.addEventListener('change', () => fin((i.files && i.files[0]) || null));
+    i.addEventListener('cancel', () => fin(null));
+    document.body.appendChild(i);
+    i.click();
   });
 }
+const choisirPhoto = (camera = 'environment') => choisirFichier('image/*', camera);
 let ocrPret = null;
 function chargerOcr() {
   if (!ocrPret) ocrPret = new Promise((ok, ko) => {
@@ -2330,7 +2348,7 @@ async function traiterScan(face, fichier) {
 }
 Object.assign(ACTIONS, {
   scanner: el => choisirPhoto('environment').then(f => traiterScan(el.dataset.face, f)),
-  galerie: el => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.onchange = () => traiterScan(el.dataset.face, i.files[0]); i.click(); },
+  galerie: el => choisirFichier('image/*').then(f => traiterScan(el.dataset.face, f)),
   etape_prec: () => {
     if (W.etape > 1) { W.etape--; return rendreEtape(); }
     W = null; E.inscriptionEnCours = false;
@@ -3005,10 +3023,18 @@ ACTIONS.historique = () => {
 
 /* ---------- Vitrine : je coiffe (dames / hommes), mon tarif (image ou PDF), mes status (7 au plus, sans expiration) ---------- */
 const urlStatut = chemin => `${NYWELE.URL}/storage/v1/object/public/nywele-statuts/${chemin}`;
-const MAX_STATUTS = 7;
+const MAX_PAR_CAT = 20;
+const CATS_ST = [
+  { code: 'femme', nom: 'Femme', ic: 'fa-person-dress', sert: 'dame' },
+  { code: 'enfant_fille', nom: 'Fille', ic: 'fa-child-dress', sert: 'dame' },
+  { code: 'homme', nom: 'Homme', ic: 'fa-person', sert: 'homme' },
+  { code: 'enfant_garcon', nom: 'Garçon', ic: 'fa-child', sert: 'homme' }
+];
+const catsServies = () => { const sert = E.profil.coiffeur?.sert || ['dame', 'homme']; return CATS_ST.filter(k => sert.includes(k.sert)); };
+const nbCat = code => (C.statuts || []).filter(s => s.categorie === code).length;
 async function pageStatuts() {
   const page = $('#page');
-  page.innerHTML = `<div class="page-entete"><h1>Status</h1><span id="compte-st" class="compte-st"></span></div>
+  page.innerHTML = `<div class="page-entete"><h1>Mes réalisations</h1><span id="compte-st" class="compte-st"></span></div>
     <div id="vitrine"></div>
     <div id="mes-statuts"><div class="bloc plein"><span class="spin"></span></div></div>`;
   const [p, l] = await Promise.all([rpc('mon_profil'), rpc('mes_statuts')]).catch(e => { toast(e.message, true); return [null, null]; });
@@ -3033,22 +3059,36 @@ function rendreVitrine() {
       <p class="muted petit" style="margin:10px 0 0">Le client choisit d’abord « dame » ou « homme » : vous apparaissez dans la liste qui vous correspond.</p></div>
     <div class="bloc plein"><h2 class="titre-bloc">Mon tarif</h2>${tarif}</div>`;
 }
-function rendreStatuts() {
-  const z = $('#mes-statuts'); if (!z) return;
-  const l = C.statuts || [], plein = l.length >= MAX_STATUTS, moi = E.profil.coiffeur?.photo;
-  const cpt = $('#compte-st'); if (cpt) { cpt.textContent = `${l.length} / ${MAX_STATUTS}`; cpt.classList.toggle('plein', plein); }
-  z.innerHTML = `<p class="muted" style="margin:0 18px 12px">Montrez vos plus belles coiffures avec leur prix. Vos status <b>ne s’effacent plus</b> : ils restent tant que vous ne les changez pas. Vous pouvez en garder <b>${MAX_STATUTS}</b>.</p>
-    <div class="rangee-cartes" style="flex-wrap:wrap;overflow:visible">
-    ${plein ? '' : `<button class="carte-st mon-st" data-a="nouveau_statut"><span class="fond-moi" style="background-image:url('${urlPublique(moi)}')"></span>
-      <span class="anneau-st">${avatar(moi, 42)}<i class="plus-st fa-solid fa-plus"></i></span><b class="nom-st">Ajouter un status</b></button>`}
-    ${l.map(s => `<div class="carte-st">
+function carteRealisation(s) {
+  return `<div class="carte-st">
       ${s.type === 'video' ? `<video src="${urlStatut(s.media)}#t=0.5" muted playsinline preload="metadata"></video>` : `<img src="${urlStatut(s.media)}" alt="" loading="lazy">`}
       <span class="prix-st">${fc(s.prix_fc)}</span>
-      <button class="modif-st" data-a="modifier_statut" data-v="${s.id}" aria-label="Modifier ce status"><i class="fa-solid fa-pen"></i></button>
-      <button class="suppr-st" data-a="supprimer_statut" data-v="${s.id}" aria-label="Supprimer ce status"><i class="fa-solid fa-trash"></i></button>
-      <span class="stats-st"><b class="coupe">${esc(s.legende || 'Coiffure')}</b><small><i class="fa-regular fa-eye"></i> ${s.vues} · <i class="fa-solid fa-scissors"></i> ${s.commandes}</small></span></div>`).join('')}</div>
-    ${plein ? `<p class="muted centre" style="margin:14px 18px">Vous avez ${MAX_STATUTS} status. Pour en montrer un autre, modifiez-en un <i class="fa-solid fa-pen"></i> ou supprimez-en un <i class="fa-solid fa-trash"></i>.</p>`
-      : l.length ? '' : '<p class="muted centre" style="margin:14px 18px">Touchez « Ajouter un status » pour publier une photo ou une vidéo de votre travail avec son prix.</p>'}`;
+      <button class="modif-st" data-a="modifier_statut" data-v="${s.id}" aria-label="Modifier cette réalisation"><i class="fa-solid fa-pen"></i></button>
+      <button class="suppr-st" data-a="supprimer_statut" data-v="${s.id}" aria-label="Supprimer cette réalisation"><i class="fa-solid fa-trash"></i></button>
+      <span class="stats-st"><b class="nom-real">${esc(s.legende || 'Coiffure')}</b><small><i class="fa-regular fa-eye"></i> ${s.vues || 0} · <i class="fa-solid fa-scissors"></i> ${s.commandes || 0}</small></span></div>`;
+}
+function rendreStatuts() {
+  const z = $('#mes-statuts'); if (!z) return;
+  const l = C.statuts || [], moi = E.profil.coiffeur?.photo;
+  const cpt = $('#compte-st'); if (cpt) { cpt.textContent = `${l.length} réalisation${l.length > 1 ? 's' : ''}`; cpt.classList.remove('plein'); }
+  const servies = catsServies(), codes = servies.map(k => k.code);
+  // une catégorie qu'il ne coiffe plus reste affichée tant qu'il y a des réalisations dedans
+  const groupes = [...servies, ...CATS_ST.filter(k => !codes.includes(k.code) && nbCat(k.code))];
+  const aClasser = l.filter(s => !s.categorie);
+  z.innerHTML = `<p class="muted" style="margin:0 18px 12px">Montrez vos plus belles coiffures avec leur nom et leur prix. Jusqu’à <b>${MAX_PAR_CAT} réalisations par catégorie</b>.
+      Le client ne voit que celles qui correspondent à sa commande : <b>Femme et Fille</b> pour une dame, <b>Homme et Garçon</b> pour un homme.</p>
+    ${aClasser.length ? `<section class="groupe-st a-classer"><h3><i class="fa-solid fa-triangle-exclamation"></i> À classer <span class="cpt-cat">${aClasser.length}</span></h3>
+      <p class="muted petit" style="margin:0 18px 10px">Les clients ne voient pas ces réalisations. Touchez <i class="fa-solid fa-pen"></i> et choisissez pour qui est la coiffure.</p>
+      <div class="rangee-cartes" style="flex-wrap:wrap;overflow:visible">${aClasser.map(carteRealisation).join('')}</div></section>` : ''}
+    ${groupes.map(k => {
+      const st = l.filter(s => s.categorie === k.code), plein = st.length >= MAX_PAR_CAT;
+      return `<section class="groupe-st"><h3><i class="fa-solid ${k.ic}"></i> ${k.nom} <span class="cpt-cat ${plein ? 'plein' : ''}">${st.length} / ${MAX_PAR_CAT}</span></h3>
+        <div class="rangee-cartes" style="flex-wrap:wrap;overflow:visible">
+        ${plein ? '' : `<button class="carte-st mon-st" data-a="nouveau_statut" data-v="${k.code}"><span class="fond-moi" style="background-image:url('${urlPublique(moi)}')"></span>
+          <span class="anneau-st">${avatar(moi, 42)}<i class="plus-st fa-solid fa-plus"></i></span><b class="nom-st">Ajouter « ${k.nom} »</b></button>`}
+        ${st.map(carteRealisation).join('')}</div>
+        ${plein ? `<p class="muted centre petit" style="margin:10px 18px 0">${MAX_PAR_CAT} réalisations « ${k.nom} » : modifiez-en une <i class="fa-solid fa-pen"></i> ou supprimez-en une <i class="fa-solid fa-trash"></i> pour en ajouter.</p>` : ''}</section>`;
+    }).join('')}`;
 }
 
 /* --- Je coiffe : dames, hommes, ou les deux --- */
@@ -3062,10 +3102,7 @@ ACTIONS.service = el => tenter(async () => {
 });
 
 /* --- Mon tarif : une seule image ou un seul PDF --- */
-ACTIONS.importer_tarif = () => {
-  const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*,application/pdf';
-  i.onchange = () => tenter(async () => {
-    const f = i.files[0]; if (!f) return;
+ACTIONS.importer_tarif = () => choisirFichier('image/*,application/pdf').then(f => f && tenter(async () => {
     const pdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
     if (!pdf && !/^image\//.test(f.type || '')) throw new Error('Choisissez une image ou un PDF.');
     if (pdf && f.size > 10 * 1024 * 1024) throw new Error('PDF trop lourd (10 Mo maximum).');
@@ -3077,46 +3114,50 @@ ACTIONS.importer_tarif = () => {
     await rpc('definir_tarif', { p_media: chemin, p_type: pdf ? 'pdf' : 'image' });
     E.profil.coiffeur.tarif_media = chemin; E.profil.coiffeur.tarif_type = pdf ? 'pdf' : 'image';
     rendreVitrine(); toast('Tarif enregistré : les clients le voient sur votre fiche.'); VOIX.dire('Tarif enregistré.');
-  });
-  i.click();
-};
+}));
 ACTIONS.supprimer_tarif = el => { if (confirm('Supprimer votre tarif ? Les clients ne le verront plus.')) tenter(async () => {
   await rpc('supprimer_tarif'); E.profil.coiffeur.tarif_media = null; E.profil.coiffeur.tarif_type = null; rendreVitrine(); toast('Tarif supprimé.'); }, el); };
 
 /* --- Status : publier, modifier, supprimer --- */
-ACTIONS.supprimer_statut = el => { if (confirm('Supprimer ce status ? Les clients ne le verront plus.')) tenter(async () => {
-  await rpc('supprimer_statut', { p_id: Number(el.dataset.v) }); toast('Status supprimé.'); pageStatuts(); }, el); };
+ACTIONS.supprimer_statut = el => { if (confirm('Supprimer cette réalisation ? Les clients ne la verront plus.')) tenter(async () => {
+  await rpc('supprimer_statut', { p_id: Number(el.dataset.v) }); toast('Réalisation supprimée.'); pageStatuts(); }, el); };
 
 const NS = {};
-function formStatut(s = null) {
-  Object.assign(NS, { fichier: null, type: null, url: null, categorie: null, id: s ? s.id : null });
+function formStatut(s = null, cat = null) {
+  Object.assign(NS, { fichier: null, type: null, url: null, categorie: s ? s.categorie : cat, id: s ? s.id : null });
   $('#voile')?.remove();
+  const choix = [...catsServies(), ...CATS_ST.filter(k => s && k.code === s.categorie && !catsServies().includes(k))];
   const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
-  v.innerHTML = `<section class="feuille" role="dialog" aria-label="${s ? 'Modifier le status' : 'Publier un status'}" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
-    <h2 style="margin:0 0 12px;font-size:24px">${s ? 'Modifier le status' : 'Nouveau status'}</h2>
-    <div id="apercu-statut" class="apercu-statut ${s ? '' : 'vide'}">${s ? (s.type === 'video' ? `<video src="${urlStatut(s.media)}" controls playsinline></video>` : `<img src="${urlStatut(s.media)}" alt="Status actuel">`)
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="${s ? 'Modifier la réalisation' : 'Nouvelle réalisation'}" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
+    <h2 style="margin:0 0 12px;font-size:24px">${s ? 'Modifier la réalisation' : 'Nouvelle réalisation'}</h2>
+    <div id="apercu-statut" class="apercu-statut ${s ? '' : 'vide'}">${s ? (s.type === 'video' ? `<video src="${urlStatut(s.media)}" controls playsinline></video>` : `<img src="${urlStatut(s.media)}" alt="Réalisation actuelle">`)
       : '<span><i class="fa-solid fa-photo-film"></i>Ajoutez une photo ou une vidéo</span>'}</div>
     <div class="duo" style="margin:10px 0 14px">
-      <button class="btn btn-gris" data-a="media_statut" data-v="photo"><i class="fa-solid fa-camera"></i> ${s ? 'Autre photo' : 'Photo'}</button>
+      <button class="btn btn-gris" data-a="media_statut" data-v="photo"><i class="fa-solid fa-image"></i> ${s ? 'Autre photo' : 'Photo'}</button>
       <button class="btn btn-gris" data-a="media_statut" data-v="video"><i class="fa-solid fa-video"></i> ${s ? 'Autre vidéo' : 'Vidéo'}</button></div>
+    <div class="champ"><span>Cette coiffure est pour</span>
+      <div class="choix-cat" id="choix-cat">${choix.map(k => {
+        const plein = nbCat(k.code) >= MAX_PAR_CAT && !(s && s.categorie === k.code);
+        return `<button type="button" class="${NS.categorie === k.code ? 'actif' : ''}" data-a="cat_statut" data-v="${k.code}" ${plein ? 'disabled' : ''}>
+          <i class="fa-solid ${k.ic}"></i> ${k.nom}<small>${plein ? 'complet' : `${nbCat(k.code)} / ${MAX_PAR_CAT}`}</small></button>`; }).join('')}</div></div>
+    <label class="champ"><span>Nom de la coiffure</span><input id="legende-statut" maxlength="200" placeholder="ex. : Tresses africaines, dégradé…" value="${s ? esc(s.legende || '') : ''}"></label>
     <label class="champ"><span>Prix de la coiffure (CDF)</span><input id="prix-statut" type="number" inputmode="numeric" min="100" step="100" placeholder="ex. : 15000" value="${s ? s.prix_fc : ''}"></label>
-    <label class="champ"><span>Nom de la coiffure (facultatif)</span><input id="legende-statut" maxlength="200" placeholder="ex. : Dégradé afro, tresses africaines…" value="${s ? esc(s.legende || '') : ''}"></label>
-    <p class="muted petit" style="margin:-4px 2px 12px">Visible sur votre fiche par les clients proches. Ce status reste jusqu’à ce que vous le changiez ou le supprimiez.</p>
+    <p class="muted petit" style="margin:-4px 2px 12px">Les clients voient la photo, le nom et le prix sur votre fiche. La réalisation reste jusqu’à ce que vous la changiez ou la supprimiez.</p>
     <button class="btn btn-jaune" data-a="publier_statut"><i class="fa-solid ${s ? 'fa-check' : 'fa-paper-plane'}"></i> ${s ? 'Enregistrer' : 'Publier'}</button>
     <button class="btn btn-lien" style="width:100%;color:var(--gris)" data-a="fermer_voile">Annuler</button></section>`;
   v.onclick = ev => { if (ev.target === v) v.remove(); };
   document.body.appendChild(v);
 }
-ACTIONS.nouveau_statut = () => {
-  if ((C.statuts || []).length >= MAX_STATUTS) return toast(`Vous avez déjà ${MAX_STATUTS} status. Modifiez-en un ou supprimez-en un.`, true);
-  formStatut();
+ACTIONS.cat_statut = el => { NS.categorie = el.dataset.v; document.querySelectorAll('#choix-cat button').forEach(b => b.classList.toggle('actif', b === el)); };
+ACTIONS.nouveau_statut = el => {
+  const cat = el && el.dataset.v;
+  if (cat && nbCat(cat) >= MAX_PAR_CAT) return toast(`Vous avez déjà ${MAX_PAR_CAT} réalisations dans cette catégorie.`, true);
+  formStatut(null, cat || null);
 };
 ACTIONS.modifier_statut = el => { const s = (C.statuts || []).find(x => x.id === Number(el.dataset.v)); if (s) formStatut(s); };
 ACTIONS.media_statut = el => {
   const video = el.dataset.v === 'video';
-  const i = document.createElement('input'); i.type = 'file'; i.accept = video ? 'video/*' : 'image/*';
-  i.onchange = () => tenter(async () => {
-    const f = i.files[0]; if (!f) return;
+  choisirFichier(video ? 'video/*' : 'image/*').then(f => f && tenter(async () => {
     if (video) {
       if (f.size > 30 * 1024 * 1024) throw new Error('Vidéo trop lourde (30 Mo maximum). Filmez une vidéo plus courte.');
       const d = await new Promise(ok => { const x = document.createElement('video'); x.preload = 'metadata'; x.onloadedmetadata = () => ok(x.duration); x.onerror = () => ok(0); x.src = URL.createObjectURL(f); });
@@ -3125,14 +3166,15 @@ ACTIONS.media_statut = el => {
     } else NS.fichier = await compresser(f, 1600, 0.85);
     NS.type = video ? 'video' : 'photo';
     if (NS.url) URL.revokeObjectURL(NS.url); NS.url = URL.createObjectURL(NS.fichier);
-    const a = $('#apercu-statut'); a.classList.remove('vide');
+    const a = $('#apercu-statut'); if (!a) return;
+    a.classList.remove('vide');
     a.innerHTML = video ? `<video src="${NS.url}" controls playsinline></video>` : `<img src="${NS.url}" alt="Aperçu">`;
-  });
-  i.click();
+  }));
 };
 ACTIONS.publier_statut = el => tenter(async () => {
   const prix = Math.round(Number($('#prix-statut').value)), modif = NS.id != null;
   if (!modif && !NS.fichier) throw new Error('Ajoutez une photo ou une vidéo.');
+  if (!NS.categorie) throw new Error('Choisissez pour qui est cette coiffure : femme, fille, homme ou garçon.');
   if (!prix || prix < 100) throw new Error('Indiquez le prix de la coiffure.');
   let chemin = null;
   if (NS.fichier) {
@@ -3142,9 +3184,9 @@ ACTIONS.publier_statut = el => tenter(async () => {
     const { error } = await sb.storage.from('nywele-statuts').upload(chemin, NS.fichier, { contentType: NS.type === 'photo' ? 'image/jpeg' : (NS.fichier.type || 'video/mp4'), cacheControl: '3600' });
     if (error) throw new Error('Envoi impossible : ' + nettoyer(error.message));
   }
-  if (modif) await rpc('modifier_statut', { p_id: NS.id, p_prix: prix, p_legende: $('#legende-statut').value, p_categorie: null, p_media: chemin, p_type: chemin ? NS.type : null });
-  else await rpc('publier_statut', { p_media: chemin, p_type: NS.type, p_categorie: null, p_prix: prix, p_legende: $('#legende-statut').value });
-  $('#voile')?.remove(); toast(modif ? 'Status modifié.' : 'Status publié.'); VOIX.dire(modif ? 'Status modifié.' : 'Status publié.');
+  if (modif) await rpc('modifier_statut', { p_id: NS.id, p_prix: prix, p_legende: $('#legende-statut').value, p_categorie: NS.categorie, p_media: chemin, p_type: chemin ? NS.type : null });
+  else await rpc('publier_statut', { p_media: chemin, p_type: NS.type, p_categorie: NS.categorie, p_prix: prix, p_legende: $('#legende-statut').value });
+  $('#voile')?.remove(); toast(modif ? 'Réalisation modifiée.' : 'Réalisation publiée.'); VOIX.dire(modif ? 'Réalisation modifiée.' : 'Réalisation publiée.');
   if (C.onglet === 'statuts') pageStatuts();
 }, el);
 
