@@ -168,6 +168,7 @@
       // Après chaque changement de modèle de carte, on remet le trajet et les cercles
       const reposer = () => this._couches.forEach(c => { try { c._poser(m); } catch (e) { /* style pas encore prêt */ } });
       m.on('style.load', reposer); m.on('load', reposer); m.on('idle', reposer);
+      m.on('style.load', () => { if (typeof surStyle3D === 'function') surStyle3D(m); });
       ['zoomend', 'moveend', 'movestart', 'zoomstart', 'dragstart', 'rotate', 'pitch', 'click'].forEach(t =>
         m.on(t, e => this.fire(t, { latlng: e.lngLat ? { lat: e.lngLat.lat, lng: e.lngLat.lng } : undefined, originalEvent: e.originalEvent })));
     }
@@ -185,7 +186,7 @@
       if (this._suivi) return this;
       const p = versLL(ll); if (!p) return this;
       this.fire('cadrage');
-      const opts = { center: [p.lng, p.lat], bearing: 0, pitch: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 } };
+      const opts = { center: [p.lng, p.lat], bearing: 0, pitch: (typeof pitchCarte === 'function' ? pitchCarte() : 0), padding: { top: 0, bottom: 0, left: 0, right: 0 } };
       if (z != null) opts.zoom = z;
       if (o.animate === false) this._m.jumpTo(opts); else this._m.easeTo({ ...opts, duration: 450 });
       return this;
@@ -203,10 +204,10 @@
       this._m.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
       // Une seule position (zone sans étendue) : on centre simplement dessus
       if (b.n - b.s < 1e-7 && b.e - b.w < 1e-7) {
-        this._m.easeTo({ center: [b.w, b.s], zoom: o.maxZoom || 17, bearing: 0, pitch: 0, duration: o.animate === false ? 0 : 600 });
+        this._m.easeTo({ center: [b.w, b.s], zoom: o.maxZoom || 17, bearing: 0, pitch: (typeof pitchCarte === 'function' ? pitchCarte() : 0), duration: o.animate === false ? 0 : 600 });
         return this;
       }
-      this._m.fitBounds(b._ml(), { padding: pad, maxZoom: o.maxZoom || 18, bearing: 0, pitch: 0, duration: o.animate === false ? 0 : 600 });
+      this._m.fitBounds(b._ml(), { padding: pad, maxZoom: o.maxZoom || 18, bearing: 0, pitch: (typeof pitchCarte === 'function' ? pitchCarte() : 0), duration: o.animate === false ? 0 : 600 });
       return this;
     }
     zoomIn() { this._m.zoomIn(); return this; }
@@ -935,6 +936,11 @@ const NYWELE = {
         'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], etiquettesMax: 19 },
     // Dessin animé : vraies données OpenStreetMap redessinées (bâtiments colorés, arbres, avenues, lieux illustrés, personnages)
     dessin: { nom: 'Dessin animé', ic: 'fa-palette', vecteur: 'dessin', att: '© OpenFreeMap © OpenStreetMap', raster: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19 },
+    // Réaliste 3D : la vraie photo satellite posée sur le relief, bâtiments en volume transparents calés sur les toits
+    realiste: { nom: 'Réaliste 3D', ic: 'fa-mountain-city', troisD: true, att: 'Imagerie © Esri, Maxar · Noms © Esri, OpenStreetMap · © OpenFreeMap',
+      raster: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', max: 19,
+      etiquettes: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+        'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], etiquettesMax: 19 },
     // Ville 3D : les vrais bâtiments en volume (style maquette d'architecte)
     ville3d: { nom: 'Ville 3D', ic: 'fa-cube', vecteur: 'ville3d', att: '© OpenFreeMap © OpenStreetMap', raster: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19 }
   },
@@ -1447,7 +1453,7 @@ async function ajouterFond(carte, nom = fondChoisi) {
   if (!carte._surErreur) {
     carte._surErreur = true;
     carte._m.on('error', e => {
-      if (!e || !e.sourceId) return;
+      if (!e || !e.sourceId || /^nyw-/.test(e.sourceId)) return;
       if (++carte._erreursFond === 8 && carte._nomFond !== 'detail') { toast('Ce modèle de carte ne répond pas : carte détaillée utilisée.'); ajouterFond(carte, 'detail'); }
     });
     carte._m.on('data', e => { if (e && e.dataType === 'source' && e.tile) carte._erreursFond = 0; });
@@ -1513,6 +1519,7 @@ function boutonsCarte(bas = 330) {
   d.className = 'pile-droite masquable'; d.id = 'pile-carte'; d.style.bottom = bas + 'px';
   d.innerHTML = `<div class="zoom"><button aria-label="Zoomer" data-a="zoom_plus">+</button><button aria-label="Dézoomer" data-a="zoom_moins">−</button></div>
     <button class="rond boussole-btn" id="btn-boussole" aria-label="Orienter la carte selon mon téléphone" data-a="boussole"><svg class="aiguille" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><path d="M15 2 L20 15 H10 Z" fill="#e5484d"/><path d="M15 28 L10 15 H20 Z" fill="#1c2430"/><circle cx="15" cy="15" r="2.6" fill="#fff"/></svg></button>
+    <button class="rond btn-3d ${typeof VUE3D !== 'undefined' && VUE3D.actif ? 'actif' : ''}" id="btn-3d" data-a="vue3d" aria-label="Voir la carte en 3D">3D</button>
     <button class="rond" aria-label="Changer le modèle de carte" data-a="couches"><i class="fa-solid fa-layer-group"></i></button>
     <button class="rond" aria-label="Me localiser" data-a="recentrer"><i class="fa-solid fa-location-arrow"></i></button>`;
   document.body.appendChild(d);
@@ -1798,7 +1805,7 @@ function modeCarte(mode, discret = false) {
     } else {
       CAM.cible = null; CAM.zoom = null;
       if (Math.abs(m.getBearing()) > .3) { CAM.cap = 0; CAM.nord = true; } else CAM.cap = null;
-      CAM.pitch = 0; CAM.pad = { top: 0, bottom: 0, left: 0, right: 0 };
+      CAM.pitch = typeof pitchCarte === 'function' ? pitchCarte() : 0; CAM.pad = { top: 0, bottom: 0, left: 0, right: 0 };
       animerCamera();
     }
   }
@@ -2905,7 +2912,7 @@ async function pageArgent() {
     </div>
     ${ARGENT.encours.length ? `<div class="bloc">${ARGENT.encours.map(x => `<div class="mouv"><span>${x.sens === 'depot' ? 'Recharge' : 'Retrait'} · ${esc(x.operateur || '')}<br><small class="muted">Confirmez votre PIN sur votre téléphone</small></span>
       <b style="display:flex;gap:6px;align-items:center"><span class="spin" style="width:16px;height:16px;border-width:2px"></span> ${fc(x.montant_fc)}</b></div>`).join('')}</div>` : ''}
-    ${ARGENT.actif && ARGENT.test ? `<div class="alerte jaune" style="margin:0 0 12px"><i class="fa-solid fa-flask"></i><div><b>Mode test</b><span>Argent fictif : aucun paiement réel, rien n’est prélevé sur votre Mobile Money.</span></div></div>` : ''}
+    ${ARGENT.actif && ARGENT.test ? `<div class="alerte jaune" style="margin:0 0 12px"><i class="fa-solid fa-flask"></i><div><b></b><span></span></div></div>` : ''}
     <div class="bloc plein">${ARGENT.actif ? formRecharge() : '<p class="muted" style="margin:0">Le paiement Mobile Money n’est pas encore activé. Réessayez bientôt.</p>'}</div>`;
   if (ARGENT.actif) brancherRecharge();
   ARGENT.encours.forEach(x => suivrePaiement(x.id));
@@ -3292,6 +3299,119 @@ ACTIONS.modifier_lieu = () => {
 };
 
 
+</script>
+<!-- ===== Nywele · vraie vue 3D : relief de toute la RDC + bâtiments réels en volume ===== -->
+<style>
+.rond.btn-3d { font: 800 17px/1 Inter, system-ui, sans-serif; letter-spacing: -.02em; color: var(--bleu); }
+.rond.btn-3d.actif { background: var(--bleu); color: #fff; box-shadow: 0 0 0 3px var(--jaune), 0 6px 18px rgba(28,36,48,.25); }
+</style>
+<script>
+/* Vue 3D (bouton « 3D » de la carte) — fonctionne sur toute la RDC :
+   - relief réel du terrain (données d'altitude mondiales gratuites) : montagnes du Kivu, Nyiragongo, plateaux du Katanga… ;
+   - bâtiments réels d'OpenStreetMap montés en volume, à leur hauteur quand elle est connue ;
+   - ciel à l'horizon, carte inclinée et rotation à deux doigts.
+   Marche avec tous les modèles de carte (Plan, Bleu nuit, Satellite…). Désactivée par défaut : plus de données et de batterie. */
+var VUE3D = (() => {
+  let actif = false;
+  try { actif = localStorage.getItem('nywele-3d') === '1'; } catch (_) {}
+  return {
+    actif, pitch: 58,
+    RELIEF: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
+    TUILES: 'https://tiles.openfreemap.org/planet',
+    SOURCES: ['nyw-relief', 'nyw-bat3d']
+  };
+})();
+function pitchCarte() { return VUE3D.actif ? VUE3D.pitch : 0; }
+function couleurs3D() {
+  const f = typeof fondChoisi !== 'undefined' ? fondChoisi : 'plan';
+  if (f === 'bleu') return { bat: '#2c3f5c', haut: '#3d5476', ciel: '#0b1220', horizon: '#26324a', ombre: '#000000', clair: '#4b6a99' };
+  // Réaliste : volumes clairs et transparents, on voit à travers les vrais toits de la photo satellite
+  if (f === 'realiste') return { bat: '#f4ede2', haut: '#ffffff', ciel: '#8cc8ff', horizon: '#e6f1fb', ombre: '#3a2a18', clair: '#ffffff', opacite: .5 };
+  if (f === 'satellite') return { bat: '#efe8dc', haut: '#ffffff', ciel: '#9fd0ff', horizon: '#eaf4ff', ombre: '#3a2a18', clair: '#ffffff', opacite: .82 };
+  if (f === 'dessin' || f === 'ville3d') return { bat: '#f3d6a8', haut: '#ffe9c7', ciel: '#a9d8ff', horizon: '#fff6e8', ombre: '#6b4a2a', clair: '#fff4e0' };
+  return { bat: '#dfe3e9', haut: '#f4f6f9', ciel: '#a9d4ff', horizon: '#f3f7fb', ombre: '#5b6b80', clair: '#ffffff' };
+}
+// Les couches « fausse 3D » du modèle Ville 3D (dessinées à plat) sont cachées quand la vraie 3D est active
+const estFausse3D = id => /^(mur-|toit-|bat-ombre)/.test(id);
+// sous les noms : premier calque de texte (cartes dessinées) ou premier calque d'étiquettes en images (satellite)
+function premierTexte(m) { const l = (m.getStyle().layers || []).find(x => x.type === 'symbol' || /^etq/.test(x.id)); return l && l.id; }
+function premiereRoute(m) { const l = (m.getStyle().layers || []).find(x => x.type === 'line' || x.type === 'symbol'); return l && l.id; }
+function appliquer3D(m) {
+  if (!m || !m.getStyle || !m.getStyle()) return;
+  const on = VUE3D.actif, c = couleurs3D();
+  try {
+    (m.getStyle().layers || []).forEach(l => { if (estFausse3D(l.id)) m.setLayoutProperty(l.id, 'visibility', on ? 'none' : 'visible'); });
+    if (!on) {
+      if (m.getTerrain && m.getTerrain()) m.setTerrain(null);
+      ['nyw-bat3d', 'nyw-ombre'].forEach(id => m.getLayer(id) && m.removeLayer(id));
+      return;
+    }
+    // 1. Relief du terrain
+    if (!m.getSource('nyw-relief')) m.addSource('nyw-relief', { type: 'raster-dem', tiles: [VUE3D.RELIEF], encoding: 'terrarium', tileSize: 256, maxzoom: 14,
+      attribution: 'Relief © Mapzen, AWS Terrain Tiles' });
+    if (m.setTerrain) m.setTerrain({ source: 'nyw-relief', exaggeration: 1.35 });
+    // ombrage des collines (sous les routes, sauf en satellite où la photo montre déjà le relief)
+    if (!m.getLayer('nyw-ombre') && (typeof fondChoisi === 'undefined' || !/^(satellite|realiste)$/.test(fondChoisi))) m.addLayer({ id: 'nyw-ombre', type: 'hillshade', source: 'nyw-relief', maxzoom: 15.5,
+      paint: { 'hillshade-exaggeration': .35, 'hillshade-shadow-color': c.ombre, 'hillshade-highlight-color': c.clair, 'hillshade-accent-color': c.ombre } }, premiereRoute(m));
+    // 2. Bâtiments réels en volume (OpenStreetMap)
+    const src = m.getSource('openmaptiles') ? 'openmaptiles' : 'nyw-bat3d';
+    if (src === 'nyw-bat3d' && !m.getSource('nyw-bat3d')) m.addSource('nyw-bat3d', { type: 'vector', url: VUE3D.TUILES, attribution: '© OpenFreeMap © OpenStreetMap' });
+    if (!m.getLayer('nyw-bat3d')) m.addLayer({ id: 'nyw-bat3d', type: 'fill-extrusion', source: src, 'source-layer': 'building', minzoom: 14,
+      filter: ['!=', ['get', 'hide_3d'], true],
+      paint: {
+        'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 6], 0, c.bat, 30, c.haut],
+        // le bâtiment « pousse » en zoomant : à plat au zoom 14, à sa vraie hauteur au zoom 15.5
+        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14, 0, 15.5, ['coalesce', ['get', 'render_height'], 6]],
+        'fill-extrusion-base': ['interpolate', ['linear'], ['zoom'], 14, 0, 15.5, ['coalesce', ['get', 'render_min_height'], 0]],
+        'fill-extrusion-opacity': c.opacite || .92, 'fill-extrusion-vertical-gradient': true
+      } }, premierTexte(m));
+    // 3. Ciel à l'horizon
+    if (m.setSky) m.setSky({ 'sky-color': c.ciel, 'horizon-color': c.horizon, 'fog-color': c.horizon, 'sky-horizon-blend': .5, 'horizon-fog-blend': .6, 'fog-ground-blend': .7, 'atmosphere-blend': .6 });
+  } catch (e) { console.warn('Vue 3D', e); }
+}
+function majBouton3D() {
+  const b = document.getElementById('btn-3d'); if (!b) return;
+  b.classList.toggle('actif', VUE3D.actif); b.setAttribute('aria-pressed', String(VUE3D.actif));
+  b.setAttribute('aria-label', VUE3D.actif ? 'Revenir à la carte à plat' : 'Voir la carte en 3D');
+}
+function gestes3D(m) {
+  if (!m) return;
+  try {
+    if (VUE3D.actif) { m.touchZoomRotate.enableRotation(); m.dragRotate && m.dragRotate.enable(); m.touchPitch && m.touchPitch.enable(); }
+    else { m.touchZoomRotate.disableRotation(); m.dragRotate && m.dragRotate.disable(); m.touchPitch && m.touchPitch.disable(); }
+  } catch (_) {}
+}
+function basculer3D(on) {
+  VUE3D.actif = !!on;
+  try { localStorage.setItem('nywele-3d', on ? '1' : '0'); } catch (_) {}
+  majBouton3D();
+  (typeof CARTES !== 'undefined' ? [...CARTES] : []).forEach(c => {
+    const m = c && c._m; if (!m) return;
+    appliquer3D(m); gestes3D(m);
+    const suivi = typeof BOUSSOLE !== 'undefined' && BOUSSOLE.mode === 'suivre';
+    if (!suivi) m.easeTo(on ? { pitch: VUE3D.pitch, duration: 900 } : { pitch: 0, bearing: 0, duration: 700 });
+  });
+  if (typeof toast === 'function') toast(on ? 'Carte en 3D : relief et bâtiments réels. Tournez avec deux doigts.' : 'Carte à plat');
+}
+// Appelé à chaque nouveau modèle de carte (et au lancement si la 3D était choisie)
+const fondEn3D = () => typeof fondChoisi !== 'undefined' && !!(NYWELE.FONDS[fondChoisi] || {}).troisD;
+function surStyle3D(m) {
+  // le modèle « Réaliste 3D » est toujours en 3D
+  if (fondEn3D() && !VUE3D.actif) { VUE3D.actif = true; try { localStorage.setItem('nywele-3d', '1'); } catch (_) {} majBouton3D(); }
+  appliquer3D(m); gestes3D(m);
+  if (VUE3D.actif && !m._pitch3D) { m._pitch3D = true; if (m.getPitch() < 5 && !(typeof BOUSSOLE !== 'undefined' && BOUSSOLE.mode === 'suivre')) m.easeTo({ pitch: VUE3D.pitch, duration: 0 }); }
+}
+ACTIONS.vue3d = () => basculer3D(!VUE3D.actif);
+// Choisir « Réaliste 3D » allume la 3D ; le quitter laisse le choix 3D tel quel
+const choisirFondAvant3D = ACTIONS.choisir_fond;
+ACTIONS.choisir_fond = el => {
+  const veut3D = !!(NYWELE.FONDS[el.dataset.v] || {}).troisD;
+  if (veut3D && !VUE3D.actif) { VUE3D.actif = true; try { localStorage.setItem('nywele-3d', '1'); } catch (_) {} majBouton3D();
+    CARTES.forEach(c => c && c._m && c._m.easeTo({ pitch: VUE3D.pitch, duration: 900 })); }
+  choisirFondAvant3D(el);
+  if (veut3D) toast('Réaliste 3D : la vraie photo satellite en relief. Tournez avec deux doigts.');
+};
+majBouton3D();
 </script>
 <!-- ===== Nywele · partie React (barre PWA : hors ligne, installation, mise à jour) ===== -->
 <style>
