@@ -930,14 +930,14 @@ const NYWELE = {
       raster: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', max: 16,
       etiquettes: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}' },
     detail: { nom: 'Détaillé', ic: 'fa-house-chimney', att: '© OpenStreetMap', raster: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19 },
-    satellite: { nom: 'Satellite + noms', ic: 'fa-satellite', att: 'Imagerie © Esri, Maxar · Noms © Esri, OpenStreetMap',
+    satellite: { nom: 'Satellite + noms', ic: 'fa-satellite', photo: true, att: 'Imagerie © Esri, Maxar · Noms © Esri, OpenStreetMap',
       raster: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', max: 19,
       etiquettes: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
         'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], etiquettesMax: 19 },
     // Dessin animé : vraies données OpenStreetMap redessinées (bâtiments colorés, arbres, avenues, lieux illustrés, personnages)
     dessin: { nom: 'Dessin animé', ic: 'fa-palette', vecteur: 'dessin', att: '© OpenFreeMap © OpenStreetMap', raster: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19 },
     // Réaliste 3D : la vraie photo satellite posée sur le relief, bâtiments en volume transparents calés sur les toits
-    realiste: { nom: 'Réaliste 3D', ic: 'fa-mountain-city', troisD: true, att: 'Imagerie © Esri, Maxar · Noms © Esri, OpenStreetMap · © OpenFreeMap',
+    realiste: { nom: 'Réaliste 3D', ic: 'fa-mountain-city', troisD: true, photo: true, att: 'Imagerie © Esri, Maxar · Noms © Esri, OpenStreetMap · © OpenFreeMap',
       raster: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', max: 19,
       etiquettes: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
         'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'], etiquettesMax: 19 },
@@ -1423,6 +1423,7 @@ function garderNoms(s) {
     if (l.type !== 'symbol') return;
     const y = l.layout = l.layout || {}, id = (l.id + ' ' + (l['source-layer'] || '')).toLowerCase();
     if (!y['text-field']) { y['icon-ignore-placement'] = true; return; }
+    y['text-transform'] = 'uppercase';
     if (y['icon-image']) { y['icon-optional'] = true; y['text-optional'] = false; }
     y['text-padding'] = 1;
     if (y['symbol-placement'] === 'line') { y['symbol-spacing'] = 160; y['text-max-angle'] = 60; y['text-keep-upright'] = true; }
@@ -1432,11 +1433,50 @@ function garderNoms(s) {
   });
   return s;
 }
+/* Cartes photo (Satellite, Réaliste 3D) : uniquement la vraie photo satellite, sans routes blanches ajoutées ;
+   les noms des avenues, quartiers et lieux connus sont dessinés par l'appli (en majuscules, lisibles sur la photo). */
+async function stylePhoto(f) {
+  if (!styleBase) { const r = await fetch(NYWELE.STYLE_VECTEUR); if (!r.ok) throw new Error('style'); styleBase = await r.json(); }
+  const src = 'openmaptiles';
+  if (!styleBase.sources || !styleBase.sources[src]) throw new Error('noms indisponibles');
+  const nom = ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']];
+  const classe = (...l) => ['match', ['get', 'class'], l, true, false];
+  const ecrit = (couleur = '#ffffff', halo = 1.7) => ({ 'text-color': couleur, 'text-halo-color': 'rgba(8,12,18,.88)', 'text-halo-width': halo, 'text-halo-blur': .4 });
+  const N = ['Noto Sans Regular'], G = ['Noto Sans Bold'];
+  return {
+    version: 8, glyphs: styleBase.glyphs,
+    sources: { fond: { type: 'raster', tiles: [f.raster], tileSize: 256, maxzoom: f.max || 19, attribution: f.att }, [src]: styleBase.sources[src] },
+    layers: [
+      { id: 'fond', type: 'raster', source: 'fond' },
+      { id: 'noms-eau', type: 'symbol', source: src, 'source-layer': 'water_name', minzoom: 10,
+        layout: { 'text-field': nom, 'text-font': N, 'text-size': 13, 'text-letter-spacing': .15, 'text-max-width': 8 }, paint: ecrit('#cfeaff') },
+      { id: 'noms-avenues', type: 'symbol', source: src, 'source-layer': 'transportation_name', minzoom: 13,
+        filter: ['!', classe('motorway', 'trunk', 'primary', 'secondary')],
+        layout: { 'text-field': nom, 'text-font': N, 'symbol-placement': 'line', 'text-size': ['interpolate', ['linear'], ['zoom'], 13, 10.5, 17, 13.5],
+          'text-letter-spacing': .06, 'symbol-spacing': 170, 'text-max-angle': 50, 'text-keep-upright': true }, paint: ecrit() },
+      { id: 'noms-grandes-avenues', type: 'symbol', source: src, 'source-layer': 'transportation_name', minzoom: 11,
+        filter: classe('motorway', 'trunk', 'primary', 'secondary'),
+        layout: { 'text-field': nom, 'text-font': G, 'symbol-placement': 'line', 'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11, 17, 15],
+          'text-letter-spacing': .06, 'symbol-spacing': 200, 'text-max-angle': 50, 'text-keep-upright': true }, paint: ecrit('#fff6dc', 1.9) },
+      { id: 'noms-lieux', type: 'symbol', source: src, 'source-layer': 'poi', minzoom: 14,
+        layout: { 'symbol-sort-key': ['to-number', ['get', 'rank'], 99], 'text-field': nom, 'text-font': G, 'text-size': 12, 'text-max-width': 9, 'text-letter-spacing': .03 },
+        paint: ecrit('#ffe0a8') },
+      { id: 'noms-quartiers', type: 'symbol', source: src, 'source-layer': 'place', filter: classe('suburb', 'neighbourhood', 'quarter', 'village', 'hamlet'), minzoom: 11,
+        layout: { 'text-field': nom, 'text-font': G, 'text-size': ['interpolate', ['linear'], ['zoom'], 11, 12, 16, 16], 'text-letter-spacing': .12, 'text-max-width': 9 },
+        paint: ecrit('#ffffff', 2) },
+      { id: 'noms-villes', type: 'symbol', source: src, 'source-layer': 'place', filter: classe('city', 'town'), maxzoom: 14,
+        layout: { 'text-field': nom, 'text-font': G, 'text-size': ['interpolate', ['linear'], ['zoom'], 5, 13, 12, 20], 'text-letter-spacing': .08 }, paint: ecrit('#ffffff', 2.2) },
+      { id: 'noms-provinces', type: 'symbol', source: src, 'source-layer': 'place', filter: classe('state', 'province', 'country'), maxzoom: 8,
+        layout: { 'text-field': nom, 'text-font': G, 'text-size': 14, 'text-letter-spacing': .2 }, paint: ecrit('#ffffff', 2) }
+    ]
+  };
+}
 async function styleDe(nom) {
   if (STYLES_PRETS[nom]) return STYLES_PRETS[nom];
   const f = NYWELE.FONDS[nom] || NYWELE.FONDS.plan;
   let s;
   if (f.vecteur) { try { s = garderNoms(await styleVecteur(f.vecteur)); } catch (e) { console.warn('Carte vectorielle indisponible, images de secours', e); s = styleImages(f); } }
+  else if (f.photo) { try { s = garderNoms(await stylePhoto(f)); } catch (e) { console.warn('Noms indisponibles, étiquettes en images', e); s = styleImages(f); } }
   else s = styleImages(f);
   return (STYLES_PRETS[nom] = s);
 }
@@ -2912,7 +2952,7 @@ async function pageArgent() {
     </div>
     ${ARGENT.encours.length ? `<div class="bloc">${ARGENT.encours.map(x => `<div class="mouv"><span>${x.sens === 'depot' ? 'Recharge' : 'Retrait'} · ${esc(x.operateur || '')}<br><small class="muted">Confirmez votre PIN sur votre téléphone</small></span>
       <b style="display:flex;gap:6px;align-items:center"><span class="spin" style="width:16px;height:16px;border-width:2px"></span> ${fc(x.montant_fc)}</b></div>`).join('')}</div>` : ''}
-    ${ARGENT.actif && ARGENT.test ? `<div class="alerte jaune" style="margin:0 0 12px"><i class="fa-solid fa-flask"></i><div><b></b><span></span></div></div>` : ''}
+    ${ARGENT.actif && ARGENT.test ? `<div class="alerte jaune" style="margin:0 0 12px"><i class="fa-solid fa-flask"></i><div><b>Mode test</b><span>Argent fictif : aucun paiement réel, rien n’est prélevé sur votre Mobile Money.</span></div></div>` : ''}
     <div class="bloc plein">${ARGENT.actif ? formRecharge() : '<p class="muted" style="margin:0">Le paiement Mobile Money n’est pas encore activé. Réessayez bientôt.</p>'}</div>`;
   if (ARGENT.actif) brancherRecharge();
   ARGENT.encours.forEach(x => suivrePaiement(x.id));
@@ -3353,7 +3393,9 @@ function appliquer3D(m) {
     // ombrage des collines (sous les routes, sauf en satellite où la photo montre déjà le relief)
     if (!m.getLayer('nyw-ombre') && (typeof fondChoisi === 'undefined' || !/^(satellite|realiste)$/.test(fondChoisi))) m.addLayer({ id: 'nyw-ombre', type: 'hillshade', source: 'nyw-relief', maxzoom: 15.5,
       paint: { 'hillshade-exaggeration': .35, 'hillshade-shadow-color': c.ombre, 'hillshade-highlight-color': c.clair, 'hillshade-accent-color': c.ombre } }, premiereRoute(m));
-    // 2. Bâtiments réels en volume (OpenStreetMap)
+    // 2. Bâtiments réels en volume (OpenStreetMap) — pas sur les cartes photo : on garde la vraie photo seule
+    const photo = typeof fondChoisi !== 'undefined' && !!(NYWELE.FONDS[fondChoisi] || {}).photo;
+    if (photo) { if (m.getLayer('nyw-bat3d')) m.removeLayer('nyw-bat3d'); } else {
     const src = m.getSource('openmaptiles') ? 'openmaptiles' : 'nyw-bat3d';
     if (src === 'nyw-bat3d' && !m.getSource('nyw-bat3d')) m.addSource('nyw-bat3d', { type: 'vector', url: VUE3D.TUILES, attribution: '© OpenFreeMap © OpenStreetMap' });
     if (!m.getLayer('nyw-bat3d')) m.addLayer({ id: 'nyw-bat3d', type: 'fill-extrusion', source: src, 'source-layer': 'building', minzoom: 14,
@@ -3365,6 +3407,7 @@ function appliquer3D(m) {
         'fill-extrusion-base': ['interpolate', ['linear'], ['zoom'], 14, 0, 15.5, ['coalesce', ['get', 'render_min_height'], 0]],
         'fill-extrusion-opacity': c.opacite || .92, 'fill-extrusion-vertical-gradient': true
       } }, premierTexte(m));
+    }
     // 3. Ciel à l'horizon
     if (m.setSky) m.setSky({ 'sky-color': c.ciel, 'horizon-color': c.horizon, 'fog-color': c.horizon, 'sky-horizon-blend': .5, 'horizon-fog-blend': .6, 'fog-ground-blend': .7, 'atmosphere-blend': .6 });
   } catch (e) { console.warn('Vue 3D', e); }
@@ -3409,7 +3452,7 @@ ACTIONS.choisir_fond = el => {
   if (veut3D && !VUE3D.actif) { VUE3D.actif = true; try { localStorage.setItem('nywele-3d', '1'); } catch (_) {} majBouton3D();
     CARTES.forEach(c => c && c._m && c._m.easeTo({ pitch: VUE3D.pitch, duration: 900 })); }
   choisirFondAvant3D(el);
-  if (veut3D) toast('Réaliste 3D : la vraie photo satellite en relief. Tournez avec deux doigts.');
+  if (veut3D) toast('Réaliste 3D : la vraie photo satellite sur le relief. Tournez avec deux doigts.');
 };
 majBouton3D();
 </script>
