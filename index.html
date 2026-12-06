@@ -2289,7 +2289,7 @@ const APP = {
     <path d="M70 170 C120 170 110 110 160 110 S220 60 256 60" fill="none" stroke="#22b04b" stroke-width="7" stroke-linecap="round"/>
     <circle cx="70" cy="170" r="13" fill="#fff" stroke="#2b3644" stroke-width="6"/><circle cx="256" cy="60" r="13" fill="#fff" stroke="#2b3644" stroke-width="6"/>
     <rect x="200" y="96" width="74" height="54" rx="16" fill="#ff7a1a"/><text x="237" y="122" text-anchor="middle" fill="#1c2430" font-size="22" font-weight="700" font-family="Inter,sans-serif">3</text><text x="237" y="141" text-anchor="middle" fill="#1c2430" font-size="13" font-family="Inter,sans-serif">min</text></svg>`,
-  ecranInscription: () => assistantInscription(false),
+  ecranInscription: () => ecranTypeCompte(),
   sansProfil: () => assistantInscription(true),
   demarrer, arreter: async () => { if (C.enLigne) await rpc('definir_en_ligne', { p_en_ligne: false }).catch(() => {}); }
 };
@@ -2484,6 +2484,8 @@ async function creerCompteCoiffeur() {
   E.inscriptionEnCours = false; W = null;
   VOIX.dire('Bienvenue sur Nywele. Votre compte est actif.');
   await surSession(session);
+  // Compte créé pour ouvrir un salon : on enchaîne sur la création du salon
+  if (E.apresInscription === 'salon') { E.apresInscription = null; setTimeout(() => ouvrirCreationSalon(), 700); }
 }
 
 /* =====================================================================
@@ -2879,7 +2881,8 @@ function rendreMission() {
   const m = C.mission, arrive = m.statut === 'arrive';
   $('#feuille').innerHTML = `<div class="poignee"></div>
     <div class="personne"><span class="photo"><i class="fa-solid fa-user"></i></span>
-      <div style="flex:1;min-width:0"><div class="nom coupe">${esc(m.client.nom)}</div><div class="sous" id="eta">${arrive ? 'Vous êtes chez le client' : m.eta ? `${km(m.eta.distance)} · ${minutes(m.eta.duree)} min` : 'Calcul de l’itinéraire…'}</div></div></div>
+      <div style="flex:1;min-width:0"><div class="nom coupe">${esc(m.client.nom)}</div><div class="sous" id="eta">${m.lieu === 'salon' ? (arrive ? 'Vous êtes au salon : le client arrive' : 'Le client vient au salon') : arrive ? 'Vous êtes chez le client' : m.eta ? `${km(m.eta.distance)} · ${minutes(m.eta.duree)} min` : 'Calcul de l’itinéraire…'}</div></div></div>
+    ${m.lieu === 'salon' && m.salon ? `<div class="bandeau-lieu"><i class="fa-solid fa-shop"></i><span>Coiffure <b>au salon « ${esc(m.salon.nom)} »</b> : le client vient vous voir.</span></div>` : ''}
     <div class="ligne"><span class="ic"><i class="fa-solid fa-location-dot"></i></span><span class="txt coupe">${esc(m.adresse || 'Position du client')}</span></div>
     <div class="etiquettes">${personnesTexte(m.personnes).map(t => `<span>${t}</span>`).join('')}${m.prix_fc ? `<span class="prix-etiquette">Prix convenu ${fc(m.prix_fc)}</span>` : ''}</div>
     <div class="trio" style="margin-bottom:10px">
@@ -2888,7 +2891,7 @@ function rendreMission() {
       <a class="btn btn-vert" href="${lienWhatsApp(m.client.telephone, 'Bonjour, je suis votre coiffeur Nywele, je suis en route.')}" target="_blank" rel="noopener"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>
     </div>
     ${arrive ? '' : `<a class="btn btn-bleu" style="margin-bottom:10px" href="${lienNavigation(m.lat, m.lng)}" target="_blank" rel="noopener"><i class="fa-solid fa-diamond-turn-right"></i> Itinéraire GPS (Google Maps)</a>`}
-    <button class="btn btn-jaune" data-a="etape_mission" data-v="${arrive ? 'terminee' : 'arrive'}">${arrive ? 'Coiffure terminée' : 'Je suis arrivé'}</button>
+    <button class="btn btn-jaune" data-a="etape_mission" data-v="${arrive ? 'terminee' : 'arrive'}">${arrive ? 'Coiffure terminée' : m.lieu === 'salon' ? 'Je suis au salon, prêt' : 'Je suis arrivé'}</button>
     <button class="btn btn-lien" style="width:100%" data-a="desister">Je ne peux plus venir</button>`;
 }
 ACTIONS.etape_mission = el => tenter(async () => {
@@ -3293,6 +3296,7 @@ async function pageProfil() {
         <span class="${c.statut === 'actif' ? '' : 'fort'}">${c.statut === 'actif' ? '<i class="fa-solid fa-circle-check" style="color:var(--vert)"></i> Compte actif' : 'Compte suspendu'}</span>
         <span>${c.nb_commandes} commande${c.nb_commandes > 1 ? 's' : ''}</span></div>
     </div>
+    ${blocSalon()}
     <div class="bloc plein chiffres-profil">
       <div><small><i class="fa-solid fa-wallet"></i> Solde Nywele</small><b>${fc(c.solde_fc)}</b>
         <button class="btn-lien" data-a="onglet" data-v="argent">Recharger</button></div>
@@ -3455,6 +3459,430 @@ ACTIONS.choisir_fond = el => {
   if (veut3D) toast('Réaliste 3D : la vraie photo satellite sur le relief. Tournez avec deux doigts.');
 };
 majBouton3D();
+</script>
+<!-- ===== Nywele Pro · salons virtuels : créer un salon, payer, recevoir le code, rejoindre un salon ===== -->
+<style>
+.type-compte { display: grid; gap: 12px; margin: 8px 0 18px; }
+.type-compte button { display: flex; align-items: center; gap: 14px; text-align: left; padding: 18px 16px; border-radius: 20px; border: 2px solid #e4e7ec; background: #fff; color: var(--bleu); font: inherit; }
+.type-compte button:active { border-color: var(--jaune); background: var(--jaune-clair); }
+.type-compte i.grand { width: 54px; height: 54px; flex: none; border-radius: 16px; display: grid; place-items: center; font-size: 24px; background: var(--jaune-clair); color: var(--jaune); }
+.type-compte b { display: block; font-size: 19px; }
+.type-compte small { display: block; color: var(--gris); font-size: 14.5px; line-height: 1.35; margin-top: 3px; }
+.type-compte .prix { margin-left: auto; flex: none; background: var(--bleu); color: #fff; border-radius: 10px; padding: 5px 10px; font-weight: 800; font-size: 14px; }
+.frais-salon { display: flex; align-items: center; gap: 10px; background: var(--jaune-clair); color: var(--bleu); border-radius: 14px; padding: 12px 14px; margin: 0 0 14px; font-size: 15px; }
+.frais-salon i { color: var(--jaune); font-size: 20px; }
+.carte-salon { position: relative; height: 230px; border-radius: 18px; overflow: hidden; background: #dfe5ec; margin: 6px 0 8px; }
+.carte-salon .boite { position: absolute; inset: 0; }
+.carte-salon .epingle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -100%); font-size: 38px; color: var(--jaune); pointer-events: none; z-index: 2; filter: drop-shadow(0 3px 4px rgba(0,0,0,.35)); }
+.carte-salon .ma-pos { position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 46px; height: 46px; border-radius: 50%; border: 0; background: #fff; color: var(--bleu); font-size: 18px; box-shadow: 0 3px 10px rgba(0,0,0,.2); }
+.adr-salon { display: flex; gap: 8px; align-items: flex-start; font-size: 15px; color: var(--bleu); margin-bottom: 14px; }
+.adr-salon i { color: var(--jaune); margin-top: 3px; }
+.choix-ligne { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin-top: 6px; }
+.choix-ligne button { min-height: 52px; border-radius: 14px; border: 2px solid transparent; background: #f4f6f9; color: var(--bleu); font: inherit; font-weight: 700; font-size: 16px; display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; padding: 6px; }
+.choix-ligne button small { flex-basis: 100%; text-align: center; font-weight: 500; font-size: 12.5px; color: var(--gris); margin-top: -3px; }
+.choix-ligne button.actif { border-color: var(--jaune); background: var(--jaune-clair); }
+.mdp-salon { letter-spacing: .5em; font-size: 26px !important; font-weight: 800; text-align: center; }
+.code-geant { font: 800 34px/1.1 ui-monospace, 'SFMono-Regular', Menlo, monospace; letter-spacing: .06em; text-align: center; color: var(--bleu); background: #f4f6f9; border: 2px dashed var(--jaune); border-radius: 18px; padding: 18px 10px; margin: 12px 0; user-select: all; word-break: break-all; }
+.salon-bloc .salon-tete { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.salon-ic { width: 50px; height: 50px; flex: none; border-radius: 15px; display: grid; place-items: center; background: var(--bleu); color: var(--jaune); font-size: 22px; }
+.salon-tete small { display: block; color: var(--gris); font-size: 13.5px; }
+.salon-tete b { display: block; font-size: 19px; color: var(--bleu); }
+.code-ligne { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #f4f6f9; border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; font-size: 15px; }
+.code-ligne b { font-family: ui-monospace, Menlo, monospace; font-size: 18px; letter-spacing: .04em; }
+.membre { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #eef1f4; }
+.membre:last-child { border-bottom: 0; }
+.membre b { display: block; font-size: 16px; }
+.membre small { color: var(--gris); }
+.point-ligne { width: 10px; height: 10px; border-radius: 50%; background: #c3cad3; margin-left: auto; flex: none; }
+.point-ligne.on { background: var(--vert); }
+.carte-salon .plein-btn { position: absolute; right: 10px; top: 10px; z-index: 2; width: 46px; height: 46px; border-radius: 50%; border: 0; background: #fff; color: var(--bleu); font-size: 18px; box-shadow: 0 3px 10px rgba(0,0,0,.2); }
+.carte-salon .barre-plein { display: none; }
+.carte-salon.plein { position: fixed; inset: 0; height: auto; border-radius: 0; margin: 0; z-index: 6000; }
+.carte-salon.plein .barre-plein { display: block; position: absolute; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); z-index: 3;
+  background: #fff; border-radius: 20px; padding: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+.carte-salon.plein .barre-plein p { margin: 0 0 10px; font-size: 15px; color: var(--bleu); display: flex; gap: 8px; }
+.carte-salon.plein .barre-plein p i { color: var(--jaune); margin-top: 3px; }
+.carte-salon.plein .ma-pos { bottom: calc(150px + env(safe-area-inset-bottom, 0px)); }
+.carte-salon.plein .plein-btn { top: calc(14px + env(safe-area-inset-top, 0px)); }
+.abo-salon { border-radius: 16px; padding: 13px 14px; margin: 12px 0; display: flex; gap: 12px; align-items: center; }
+.abo-salon.on { background: #e3f6e9; color: #0f5d2a; }
+.abo-salon.off { background: #fff1e6; color: #8a3b00; }
+.abo-salon i { font-size: 22px; }
+.abo-salon b { display: block; font-size: 16px; }
+.abo-salon small { display: block; font-size: 13.5px; opacity: .9; }
+.membre { width: 100%; border: 0; background: none; font: inherit; color: var(--bleu); text-align: left; }
+.etat-membre { margin-left: auto; flex: none; font-size: 12.5px; font-weight: 700; border-radius: 999px; padding: 4px 9px; background: #eef1f4; color: var(--gris); }
+.etat-membre.on { background: #e3f6e9; color: #137a35; }
+.etat-membre.occupe { background: #fff1e6; color: #a04a00; }
+.grille-real { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0 14px; }
+.grille-real .carte-r { position: relative; aspect-ratio: 3 / 4; border-radius: 14px; overflow: hidden; background: #1c2430; }
+.grille-real .carte-r img, .grille-real .carte-r video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.grille-real .carte-r .prix-st { position: absolute; left: 6px; top: 6px; font-size: 11.5px; }
+.grille-real .carte-r b { position: absolute; left: 6px; right: 6px; bottom: 6px; color: #fff; font-size: 12.5px; line-height: 1.2; text-shadow: 0 1px 3px rgba(0,0,0,.7);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tarif-membre { display: block; width: 100%; max-height: 260px; object-fit: contain; background: #f4f6f9; border-radius: 14px; margin: 6px 0 12px; }
+.bandeau-lieu { display: flex; gap: 10px; align-items: center; background: var(--bleu); color: #fff; border-radius: 14px; padding: 11px 13px; margin-bottom: 10px; font-size: 15px; }
+.bandeau-lieu i { color: var(--jaune); font-size: 20px; }
+</style>
+<script>
+/* --------------------------------------------------------------------------------------------
+   Salons virtuels (Nywele Pro)
+   - À l'inscription : « Coiffeur indépendant » ou « Créer un salon » (1 $ ou 2 300 FC par Mobile Money).
+   - Le salon payé reçoit un code de 10 caractères (ex. As207f34-Z) ; le propriétaire le donne aux coiffeurs de son salon
+     avec le mot de passe à 4 chiffres ; ils le rejoignent depuis leur profil (« Rejoindre un salon »).
+   -------------------------------------------------------------------------------------------- */
+const SAL = { op: null, tel: null, choixManuel: false, devise: 'USD', sert: null, lat: null, lng: null, adresse: null, carte: null, frais: null, attente: null };
+const DEFAUT_POS = { lat: -11.6647, lng: 27.4794 };   // Lubumbashi, si le GPS n'a pas encore répondu
+
+// 1. À l'inscription : choisir son type de compte
+function ecranTypeCompte() {
+  afficherEcran(`<button class="retour" data-a="vers_bienvenue" aria-label="Retour"><i class="fa-solid fa-arrow-left"></i></button>
+    <h1>Comment voulez-vous travailler ?</h1><p class="intro">Vous pourrez toujours rejoindre ou créer un salon plus tard, depuis votre profil.</p>
+    <div class="type-compte">
+      <button data-a="type_compte" data-v="direct"><i class="grand fa-solid fa-user"></i>
+        <span><b>Coiffeur indépendant</b><small>Inscription directe et gratuite. Vous recevez les commandes autour de vous.</small></span></button>
+      <button data-a="type_compte" data-v="salon"><i class="grand fa-solid fa-shop"></i>
+        <span><b>Créer un salon</b><small>Vous êtes le propriétaire et vous coiffez aussi. Vos coiffeurs rejoignent votre salon avec son code.</small></span>
+        <span class="prix">1 $</span></button>
+    </div>
+    <p class="muted petit">Pour créer un salon, on crée d’abord votre compte coiffeur (carte d’électeur et photo), puis le salon.</p>`);
+}
+ACTIONS.type_compte = el => { E.apresInscription = el.dataset.v === 'salon' ? 'salon' : null; assistantInscription(false); };
+
+// 2. Formulaire de création du salon
+async function ouvrirCreationSalon() {
+  const c = E.profil && E.profil.coiffeur;
+  if (!c) return toast('Créez d’abord votre compte coiffeur.', true);
+  if (c.salon) return toast(c.salon.proprietaire ? 'Vous avez déjà un salon.' : 'Quittez d’abord votre salon actuel pour créer le vôtre.', true);
+  try { SAL.frais = await rpc('salon_frais'); } catch (e) { SAL.frais = { usd: 1, taux: 2300, fc: 2300 }; }
+  const g = C.gps || DEFAUT_POS;
+  Object.assign(SAL, { lat: g.lat, lng: g.lng, adresse: null, devise: 'USD', sert: (c.sert && c.sert.length ? c.sert.slice() : ['dame', 'homme']),
+    tel: tel9(E.profil.telephone), choixManuel: false });
+  SAL.op = reseauDuNumero(SAL.tel);
+  $('#voile')?.remove();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="Créer mon salon" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
+    <h2 style="margin:0 0 10px;font-size:25px">Créer mon salon</h2>
+    <div class="frais-salon"><i class="fa-solid fa-receipt"></i><span>Création du salon : <b>${SAL.frais.usd} $</b> ou <b>${fc(SAL.frais.fc)}</b>, payé une seule fois par Mobile Money.</span></div>
+    <label class="champ"><span>Nom du salon</span><input id="salon-nom" maxlength="80" placeholder="Ex. Salon Élégance" autocomplete="off"></label>
+    <label class="champ"><span>Nom du propriétaire</span><input id="salon-proprio" maxlength="80" value="${esc(E.profil.nom || '')}"></label>
+    <div class="champ"><span>Adresse du salon : déplacez la carte pour placer l’épingle sur le salon</span>
+      <div class="carte-salon" id="cadre-carte-salon"><div class="boite" id="carte-salon"></div><i class="epingle fa-solid fa-location-dot"></i>
+        <button type="button" class="plein-btn" data-a="salon_plein_ecran" aria-label="Carte en plein écran"><i class="fa-solid fa-expand"></i></button>
+        <button type="button" class="ma-pos" data-a="salon_ma_pos" aria-label="Utiliser ma position"><i class="fa-solid fa-location-crosshairs"></i></button>
+        <div class="barre-plein"><p><i class="fa-solid fa-map-pin"></i><span id="adr-salon-plein">Déplacez la carte pour placer l’épingle sur votre salon.</span></p>
+          <button type="button" class="btn btn-jaune" data-a="salon_plein_ecran"><i class="fa-solid fa-check"></i> Valider cette position</button></div></div>
+      <div class="adr-salon"><i class="fa-solid fa-map-pin"></i><span id="adr-salon">Recherche de l’adresse…</span></div></div>
+    <div class="champ"><span>Genre de coiffure du salon</span>
+      <div class="choix-ligne" id="salon-sert">
+        <button type="button" data-a="salon_sert" data-v="dame"><i class="fa-solid fa-person-dress"></i> Femme</button>
+        <button type="button" data-a="salon_sert" data-v="homme"><i class="fa-solid fa-person"></i> Homme</button>
+        <button type="button" data-a="salon_sert" data-v="tous"><i class="fa-solid fa-people-group"></i> Les deux</button></div></div>
+    <label class="champ"><span>Mot de passe du salon (4 chiffres)</span>
+      <input id="salon-mdp" class="mdp-salon" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="••••" autocomplete="off"></label>
+    <p class="muted petit" style="margin:-4px 2px 14px">Donnez ce mot de passe seulement aux coiffeurs qui travaillent dans votre salon.</p>
+    <div class="champ"><span>Je paie en</span>
+      <div class="choix-ligne" id="salon-devise">
+        <button type="button" data-a="salon_devise" data-v="USD">$ Dollar<small>${SAL.frais.usd} $</small></button>
+        <button type="button" data-a="salon_devise" data-v="CDF">FC Franc congolais<small>${fc(SAL.frais.fc)}</small></button></div></div>
+    <div class="champ"><span>Payer avec</span>
+      <div class="choix-ligne" id="salon-reseau" style="grid-auto-flow:row;grid-template-columns:1fr 1fr">
+        ${RESEAUX.map(r => `<button type="button" data-a="salon_reseau" data-v="${r.code}">${esc(r.nom)}<small>${esc(r.sous)}</small></button>`).join('')}</div></div>
+    <label class="champ"><span>Numéro Mobile Money</span><input id="salon-tel" type="tel" inputmode="tel" placeholder="Ex. 0812345678" value="${SAL.tel ? '0' + SAL.tel : ''}"></label>
+    <button class="btn btn-jaune" id="btn-payer-salon" data-a="payer_salon"><i class="fa-solid fa-lock"></i> <span id="txt-payer-salon"></span></button>
+    <p class="muted petit centre" style="margin:8px 0 2px">Après le paiement, vous recevez le code de votre salon.</p>
+    <button class="btn btn-lien" style="width:100%;color:var(--gris)" data-a="fermer_salon">Annuler</button></section>`;
+  v.onclick = ev => { if (ev.target === v) fermerSalon(); };
+  document.body.appendChild(v);
+  $('#salon-tel').oninput = e => { SAL.tel = tel9(e.target.value); if (!SAL.choixManuel) { SAL.op = reseauDuNumero(SAL.tel); majFormSalon(); } };
+  $('#salon-mdp').oninput = e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); };
+  majFormSalon();
+  carteSalon();
+}
+var majFormSalon = function () {
+  const tous = SAL.sert.length === 2;
+  document.querySelectorAll('#salon-sert button').forEach(b => b.classList.toggle('actif', tous ? b.dataset.v === 'tous' : b.dataset.v === SAL.sert[0]));
+  document.querySelectorAll('#salon-devise button').forEach(b => b.classList.toggle('actif', b.dataset.v === SAL.devise));
+  document.querySelectorAll('#salon-reseau button').forEach(b => b.classList.toggle('actif', b.dataset.v === SAL.op));
+  const t = $('#txt-payer-salon'); if (t) t.textContent = `Payer ${SAL.devise === 'USD' ? SAL.frais.usd + ' $' : fc(SAL.frais.fc)} et créer le salon`;
+}
+ACTIONS.salon_sert = el => { SAL.sert = el.dataset.v === 'tous' ? ['dame', 'homme'] : [el.dataset.v]; majFormSalon(); };
+ACTIONS.salon_devise = el => { SAL.devise = el.dataset.v; majFormSalon(); };
+ACTIONS.salon_reseau = el => { SAL.op = el.dataset.v; SAL.choixManuel = true; majFormSalon(); };
+function fermerSalon() { try { SAL.carte && SAL.carte.remove(); } catch (e) {} SAL.carte = null; $('#voile')?.remove(); }
+const dateFr = d => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+ACTIONS.fermer_salon = fermerSalon;
+
+// Petite carte : l'épingle reste au centre, on déplace la carte sous elle
+async function carteSalon() {
+  const boite = $('#carte-salon'); if (!boite || !window.maplibregl) { majAdresseSalon(); return; }
+  let style;
+  try { style = await styleDe('plan'); }
+  catch (e) { style = { version: 8, sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, attribution: '© OpenStreetMap' } }, layers: [{ id: 'osm', type: 'raster', source: 'osm' }] }; }
+  if (!$('#carte-salon')) return;
+  const m = SAL.carte = new maplibregl.Map({ container: boite, style, center: [SAL.lng, SAL.lat], zoom: 16.5, attributionControl: false, dragRotate: false, pitchWithRotate: false });
+  try { m.touchZoomRotate.disableRotation(); } catch (e) {}
+  let t = 0;
+  m.on('moveend', () => { const c = m.getCenter(); SAL.lat = c.lat; SAL.lng = c.lng; clearTimeout(t); t = setTimeout(majAdresseSalon, 500); });
+  majAdresseSalon();
+}
+async function majAdresseSalon() {
+  const z = $('#adr-salon'); if (!z) return;
+  const lat = SAL.lat, lng = SAL.lng;
+  z.textContent = 'Recherche de l’adresse…';
+  const a = await adresseDe(lat, lng).catch(() => null);
+  if (SAL.lat !== lat || SAL.lng !== lng || !$('#adr-salon')) return;
+  SAL.adresse = a || `Position ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+  z.textContent = SAL.adresse;
+  const zp = $('#adr-salon-plein'); if (zp) zp.textContent = SAL.adresse;
+}
+// Carte en plein écran pour placer le salon avec précision
+ACTIONS.salon_plein_ecran = () => {
+  const c = $('#cadre-carte-salon'); if (!c) return;
+  const plein = !c.classList.contains('plein');
+  c.classList.toggle('plein', plein);
+  const b = c.querySelector('.plein-btn i'); if (b) b.className = 'fa-solid ' + (plein ? 'fa-compress' : 'fa-expand');
+  setTimeout(() => { try { SAL.carte && SAL.carte.resize(); } catch (e) {} }, 60);
+  if (!plein) toast('Position du salon enregistrée.');
+};
+ACTIONS.salon_ma_pos = () => {
+  const g = C.gps; if (!g) return toast('Activez la localisation pour utiliser votre position.', true);
+  SAL.lat = g.lat; SAL.lng = g.lng;
+  if (SAL.carte) SAL.carte.jumpTo({ center: [g.lng, g.lat], zoom: 17.5 }); else majAdresseSalon();
+};
+
+// 3. Paiement des frais puis code du salon
+ACTIONS.payer_salon = el => tenter(async () => {
+  const nom = $('#salon-nom').value.trim(), proprio = $('#salon-proprio').value.trim(), mdp = $('#salon-mdp').value.trim();
+  if (nom.length < 2) throw new Error('Indiquez le nom du salon.');
+  if (proprio.length < 2) throw new Error('Indiquez le nom du propriétaire.');
+  if (!isFinite(SAL.lat) || !isFinite(SAL.lng)) throw new Error('Placez l’épingle sur le salon.');
+  if (!/^\d{4}$/.test(mdp)) throw new Error('Le mot de passe du salon doit avoir exactement 4 chiffres.');
+  SAL.tel = tel9($('#salon-tel').value);
+  if (SAL.tel.length !== 9) throw new Error('Entrez votre numéro Mobile Money (9 chiffres après 0).');
+  if (!SAL.op) throw new Error('Choisissez votre réseau Mobile Money.');
+  const r = await rpc('creer_salon', { p_nom: nom, p_proprietaire: proprio, p_lat: SAL.lat, p_lng: SAL.lng, p_adresse: SAL.adresse,
+    p_sert: SAL.sert, p_mdp: mdp, p_devise: SAL.devise });
+  const p = await appelPaiement({ action: 'salon', salon: r.salon.id, operateur: SAL.op, telephone: '243' + SAL.tel });
+  if (p.redirection) window.open(p.redirection, '_blank');
+  if (p.statut === 'echoue') throw new Error(p.erreur || 'Paiement refusé. Votre salon n’a pas été payé.');
+  if (p.statut === 'reussi') return salonCree(p.test);
+  attendrePaiementSalon(p.id, p.delai || 60);
+}, el);
+
+function attendrePaiementSalon(id, delai, abo = null) {
+  fermerSalon();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="Confirmez votre code PIN"><div class="poignee"></div>
+    <div class="centre" style="padding:6px 0 10px"><div class="pin-ic"><i class="fa-solid fa-mobile-screen-button"></i></div>
+      <h2 style="margin:0 0 6px">Confirmez votre PIN sur votre téléphone</h2>
+      <p class="muted" style="margin:0 0 14px">${abo ? 'Abonnement du salon · 1 mois' : 'Création de votre salon'} · ${abo ? abo.prix : SAL.devise === 'USD' ? SAL.frais.usd + ' $' : fc(SAL.frais.fc)}</p>
+      <span class="spin" style="width:34px;height:34px;color:var(--jaune)"></span></div></section>`;
+  document.body.appendChild(v);
+  const fin = Date.now() + (delai + 45) * 1000;
+  clearInterval(SAL.attente);
+  SAL.attente = setInterval(async () => {
+    let s = null;
+    try { s = (await appelPaiement({ action: 'statut', id })).statut; } catch (e) {}
+    if (s === 'reussi') { clearInterval(SAL.attente); $('#voile')?.remove(); abo ? aboPaye(false) : salonCree(false); }
+    else if (s === 'echoue' || Date.now() > fin) {
+      clearInterval(SAL.attente); $('#voile')?.remove();
+      toast(abo ? 'Paiement non validé : l’abonnement n’a pas été payé.' : 'Paiement non validé : votre salon n’a pas été payé. Vous pouvez réessayer depuis votre profil.', true);
+    }
+  }, 3000);
+}
+
+async function salonCree(test) {
+  fermerSalon();
+  E.profil = await chargerProfil() || E.profil;
+  const ms = await rpc('mon_salon').catch(() => null), s = ms && ms.salon;
+  if (!s || !s.code) return toast('Paiement reçu. Votre salon sera actif dans un instant.');
+  VOIX.dire('Votre salon est créé.');
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="Salon créé"><div class="poignee"></div>
+    <div class="centre"><i class="fa-solid fa-circle-check" style="font-size:52px;color:var(--vert)"></i>
+      <h2 style="margin:10px 0 4px">Votre salon est créé !</h2><p class="muted" style="margin:0">« ${esc(s.nom)} »${test ? ' · paiement de test' : ''}</p></div>
+    <p style="margin:16px 2px 0;font-weight:600">Code de votre salon</p>
+    <div class="code-geant" id="code-salon">${esc(s.code)}</div>
+    <p class="muted petit" style="margin:0 2px 14px">Donnez ce code et le mot de passe à 4 chiffres aux coiffeurs de votre salon. Ils touchent « Rejoindre un salon » dans leur profil.</p>
+    <div class="duo"><button class="btn btn-gris" data-a="copier_code" data-v="${esc(s.code)}"><i class="fa-solid fa-copy"></i> Copier</button>
+      <a class="btn btn-vert" href="${lienPartageSalon(s)}" target="_blank" rel="noopener"><i class="fa-brands fa-whatsapp"></i> Partager</a></div>
+    <button class="btn btn-jaune" style="margin-top:10px" data-a="fermer_voile">Terminer</button></section>`;
+  document.body.appendChild(v);
+  if (C.onglet === 'profil') pageProfil();
+}
+const lienPartageSalon = s => `https://wa.me/?text=${encodeURIComponent(`Rejoignez mon salon « ${s.nom} » sur Nywele Pro.\nCode du salon : ${s.code}\nDans l’application : Profil › Rejoindre un salon. Je vous donne le mot de passe.`)}`;
+ACTIONS.copier_code = el => {
+  const t = el.dataset.v;
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Code copié : ' + t)).catch(() => toast('Code du salon : ' + t));
+};
+
+// 4. Profil : espace « salon » (rejoindre, créer, voir, quitter)
+function blocSalon() {
+  const c = E.profil && E.profil.coiffeur, s = c && c.salon;
+  if (s) return `<div class="bloc plein salon-bloc">
+      <div class="salon-tete"><span class="salon-ic"><i class="fa-solid fa-shop"></i></span>
+        <div style="min-width:0"><small>${s.proprietaire ? 'Mon salon · propriétaire' : 'Je travaille au salon'}</small><b class="coupe">${esc(s.nom)}</b></div></div>
+      ${s.proprietaire && s.code ? `<div class="code-ligne"><span>Code : <b>${esc(s.code)}</b></span><button class="btn-lien" data-a="copier_code" data-v="${esc(s.code)}">Copier</button></div>` : ''}
+      ${s.proprietaire ? blocAbonnement(s) : ''}
+      <div class="duo"><button class="btn btn-gris" data-a="voir_mon_salon"><i class="fa-solid fa-users"></i> ${s.proprietaire ? 'Mes coiffeurs' : 'Le salon'}</button>
+        ${s.proprietaire ? `<a class="btn btn-vert" href="${lienPartageSalon(s)}" target="_blank" rel="noopener"><i class="fa-brands fa-whatsapp"></i> Partager</a>`
+          : `<button class="btn btn-gris" data-a="quitter_salon"><i class="fa-solid fa-right-from-bracket"></i> Quitter</button>`}</div></div>`;
+  return `<div class="bloc plein salon-bloc">
+      <div class="salon-tete"><span class="salon-ic"><i class="fa-solid fa-shop"></i></span>
+        <div><b>Travailler dans un salon</b><small>Rejoignez un salon avec son code et son mot de passe, ou créez le vôtre.</small></div></div>
+      <div class="duo"><button class="btn btn-jaune" data-a="rejoindre_salon"><i class="fa-solid fa-right-to-bracket"></i> Rejoindre</button>
+        <button class="btn btn-gris" data-a="creer_salon"><i class="fa-solid fa-plus"></i> Créer (1 $)</button></div></div>`;
+}
+ACTIONS.creer_salon = () => ouvrirCreationSalon();
+ACTIONS.rejoindre_salon = () => {
+  $('#voile')?.remove();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="Rejoindre un salon"><div class="poignee"></div>
+    <h2 style="margin:0 0 6px;font-size:25px">Rejoindre un salon</h2>
+    <p class="muted" style="margin:0 0 14px">Demandez le code et le mot de passe au propriétaire du salon.</p>
+    <form id="form-rejoindre">
+      <label class="champ"><span>Code du salon (10 caractères)</span><input id="rej-code" maxlength="10" placeholder="Ex. As207f34-Z" autocapitalize="off" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:20px;letter-spacing:.05em"></label>
+      <label class="champ"><span>Mot de passe du salon (4 chiffres)</span><input id="rej-mdp" class="mdp-salon" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="off"></label>
+      <button class="btn btn-jaune" type="submit"><i class="fa-solid fa-check"></i> Valider</button></form>
+    <button class="btn btn-lien" style="width:100%;color:var(--gris)" data-a="fermer_voile">Annuler</button></section>`;
+  v.onclick = ev => { if (ev.target === v) v.remove(); };
+  document.body.appendChild(v);
+  $('#rej-mdp').oninput = e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 4); };
+  $('#form-rejoindre').onsubmit = e => { e.preventDefault(); tenter(async () => {
+    const code = $('#rej-code').value.trim(), mdp = $('#rej-mdp').value.trim();
+    if (code.length !== 10) throw new Error('Le code du salon a 10 caractères (ex. As207f34-Z).');
+    if (!/^\d{4}$/.test(mdp)) throw new Error('Le mot de passe a 4 chiffres.');
+    const s = await rpc('rejoindre_salon', { p_code: code, p_mdp: mdp });
+    $('#voile')?.remove();
+    E.profil = await chargerProfil() || E.profil;
+    toast(`Bienvenue au salon « ${s.nom} ». Les clients vous trouvent maintenant aussi par ce salon.`);
+    VOIX.dire('Vous travaillez maintenant dans ce salon.');
+    if (C.onglet === 'profil') pageProfil();
+  }, e.submitter); };
+};
+ACTIONS.quitter_salon = () => { if (confirm('Quitter ce salon ? Les clients ne vous trouveront plus par ce salon.')) tenter(async () => {
+  await rpc('quitter_salon'); E.profil = await chargerProfil() || E.profil; toast('Vous avez quitté le salon.'); if (C.onglet === 'profil') pageProfil();
+}); };
+// 5. Fiche complète du salon (propriétaire : tous ses coiffeurs, tous genres, avec détails et réalisations)
+function blocAbonnement(s) {
+  const on = !!s.abonne, f = SAL.frais || { abonnement_usd: 3, abonnement_fc: 6900 };
+  return `<div class="abo-salon ${on ? 'on' : 'off'}"><i class="fa-solid ${on ? 'fa-map-location-dot' : 'fa-eye-slash'}"></i>
+      <div style="flex:1;min-width:0"><b>${on ? 'Visible sur la carte des clients' : 'Pas visible sur la carte'}</b>
+        <small>${on ? `Abonnement jusqu’au ${dateFr(s.abonne_jusqu)}` : `Abonnement : ${f.abonnement_usd} $ par mois (${fc(f.abonnement_fc)}). Les clients voient alors votre salon sur la carte et peuvent venir s’y faire coiffer.`}</small></div></div>
+    <button class="btn ${on ? 'btn-gris' : 'btn-jaune'}" style="margin-bottom:10px" data-a="abonner_salon" data-v="${s.id}"><i class="fa-solid fa-calendar-plus"></i> ${on ? 'Prolonger d’un mois' : `S’abonner · ${f.abonnement_usd} $ / mois`}</button>`;
+}
+ACTIONS.voir_mon_salon = () => tenter(async () => {
+  const ms = await rpc('mon_salon'), s = ms.salon; if (!s) return toast('Vous n’êtes dans aucun salon.', true);
+  SAL.frais = ms.frais || SAL.frais; SAL.membres = ms.membres || [];
+  const genre = (s.sert || []).length === 2 ? 'Femmes et hommes' : s.sert[0] === 'dame' ? 'Femmes' : 'Hommes';
+  $('#voile')?.remove();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="${esc(s.nom)}" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
+    <div class="salon-tete"><span class="salon-ic"><i class="fa-solid fa-shop"></i></span><div style="min-width:0"><small>${s.proprietaire ? 'Mon salon' : 'Salon'}</small><b>${esc(s.nom)}</b></div></div>
+    <div class="ligne"><span class="ic"><i class="fa-solid fa-user-tie"></i></span><span class="txt">${esc(s.proprietaire_nom)}<small>Propriétaire</small></span></div>
+    <div class="ligne"><span class="ic"><i class="fa-solid fa-map-pin"></i></span><span class="txt">${esc(s.adresse || 'Adresse sur la carte')}<small>Adresse</small></span></div>
+    <div class="ligne"><span class="ic"><i class="fa-solid fa-scissors"></i></span><span class="txt">${genre}<small>Coiffure</small></span></div>
+    <div class="ligne"><span class="ic"><i class="fa-solid fa-calendar"></i></span><span class="txt">${dateFr(s.cree_le)}<small>Créé le</small></span></div>
+    ${s.proprietaire && s.code ? `<div class="code-ligne" style="margin-top:10px"><span>Code : <b>${esc(s.code)}</b></span><button class="btn-lien" data-a="copier_code" data-v="${esc(s.code)}">Copier</button></div>` : ''}
+    ${s.proprietaire ? blocAbonnement(s) : ''}
+    ${s.proprietaire ? `<h3 style="margin:16px 0 4px">Coiffeurs du salon (${ms.membres.length})</h3>
+      <p class="muted petit" style="margin:0 2px 4px">Touchez un coiffeur pour voir ses détails et ses réalisations.</p>
+      ${ms.membres.map(m => `<button class="membre" data-a="voir_membre" data-v="${m.id}">${avatar(m.photo, 50)}<div style="min-width:0"><b class="coupe">${esc(m.nom)}</b>
+          <small>${m.proprietaire ? 'Propriétaire · ' : ''}${genresMembre(m.sert)} · ${(m.statuts || []).length} réalisation${(m.statuts || []).length > 1 ? 's' : ''}</small></div>
+          <span class="etat-membre ${m.occupe ? 'occupe' : m.en_ligne ? 'on' : ''}">${m.occupe ? 'Occupé' : m.en_ligne ? 'En ligne' : 'Hors ligne'}</span></button>`).join('')}`
+      : `<p class="muted" style="margin:12px 2px 0">${s.nb_coiffeurs} coiffeur${s.nb_coiffeurs > 1 ? 's' : ''} dans ce salon.</p>`}
+    <button class="btn btn-gris" style="margin-top:14px" data-a="fermer_voile">Fermer</button></section>`;
+  v.onclick = ev => { if (ev.target === v) v.remove(); };
+  document.body.appendChild(v);
+});
+const genresMembre = sert => (sert || []).length === 2 ? 'Femmes et hommes' : (sert || [])[0] === 'dame' ? 'Femmes' : 'Hommes';
+ACTIONS.voir_membre = el => {
+  const m = (SAL.membres || []).find(x => x.id === el.dataset.v); if (!m) return;
+  const st = m.statuts || [];
+  const groupes = CATS_ST.filter(k => st.some(x => x.categorie === k.code)).concat(st.some(x => !x.categorie) ? [{ code: null, nom: 'À classer', ic: 'fa-triangle-exclamation' }] : []);
+  $('#voile')?.remove();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="${esc(m.nom)}" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
+    <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px">${avatar(m.photo, 76)}
+      <div style="min-width:0"><h2 style="margin:0;font-size:22px">${esc(m.nom)}</h2>
+        <div>${etoiles(m.note_moyenne, 14)} <span class="muted">${texteNote(m.note_moyenne, m.nb_avis)}</span></div>
+        <span class="etat-membre ${m.occupe ? 'occupe' : m.en_ligne ? 'on' : ''}" style="display:inline-block;margin-top:4px">${m.occupe ? 'En commande' : m.en_ligne ? 'En ligne' : 'Hors ligne'}</span></div></div>
+    <div class="etiquettes"><span>${m.proprietaire ? 'Propriétaire' : 'Coiffeur du salon'}</span><span>${genresMembre(m.sert)}</span>
+      <span>${m.nb_commandes} coiffure${m.nb_commandes > 1 ? 's' : ''}</span>${m.quartier ? `<span>${esc(m.quartier)}</span>` : ''}</div>
+    ${m.salon_le && !m.proprietaire ? `<p class="muted petit" style="margin:6px 2px">Dans le salon depuis le ${dateFr(m.salon_le)}</p>` : ''}
+    ${m.telephone ? `<div class="duo" style="margin:10px 0"><a class="btn btn-gris" href="tel:+243${tel9(m.telephone)}"><i class="fa-solid fa-phone"></i> Appeler</a>
+      <a class="btn btn-vert" href="${lienWhatsApp(m.telephone, 'Bonjour, ici votre salon Nywele.')}" target="_blank" rel="noopener"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a></div>` : ''}
+    <h3>Son tarif</h3>
+    ${!m.tarif_media ? '<p class="muted" style="margin:0 2px 12px">Pas encore de tarif publié.</p>'
+      : m.tarif_type === 'pdf' ? `<a class="btn btn-gris" style="margin-bottom:12px" href="${urlStatut(m.tarif_media)}" target="_blank" rel="noopener"><i class="fa-solid fa-file-pdf"></i> Ouvrir le tarif (PDF)</a>`
+      : `<a href="${urlStatut(m.tarif_media)}" target="_blank" rel="noopener"><img class="tarif-membre" src="${urlStatut(m.tarif_media)}" alt="Tarif de ${esc(m.nom)}"></a>`}
+    <h3>Ses réalisations (${st.length})</h3>
+    ${st.length ? groupes.map(k => `<p style="margin:4px 2px 0;font-weight:700"><i class="fa-solid ${k.ic}" style="color:var(--jaune)"></i> ${k.nom}</p>
+      <div class="grille-real">${st.filter(x => (x.categorie || null) === k.code).map(x => `<a class="carte-r" href="${urlStatut(x.media)}" target="_blank" rel="noopener">
+        ${x.type === 'video' ? `<video src="${urlStatut(x.media)}#t=0.5" muted playsinline preload="metadata"></video>` : `<img src="${urlStatut(x.media)}" alt="" loading="lazy">`}
+        <span class="prix-st">${fc(x.prix_fc)}</span><b>${esc(x.legende || 'Coiffure')}</b></a>`).join('')}</div>`).join('')
+      : '<p class="muted" style="margin:0 2px 12px">Pas encore de réalisation publiée.</p>'}
+    <div class="duo"><button class="btn btn-gris" data-a="voir_mon_salon"><i class="fa-solid fa-arrow-left"></i> Le salon</button>
+      <button class="btn btn-gris" data-a="fermer_voile">Fermer</button></div></section>`;
+  v.onclick = ev => { if (ev.target === v) v.remove(); };
+  document.body.appendChild(v);
+};
+
+// 6. Abonnement mensuel du salon (3 $ / mois) : le salon apparaît sur la carte des clients
+ACTIONS.abonner_salon = el => tenter(async () => {
+  const id = Number(el.dataset.v);
+  if (!SAL.frais || SAL.frais.abonnement_usd == null) SAL.frais = await rpc('salon_frais');
+  const f = SAL.frais;
+  SAL.tel = SAL.tel || tel9(E.profil.telephone); SAL.op = SAL.op || reseauDuNumero(SAL.tel); SAL.choixManuel = false; SAL.devise = SAL.devise || 'USD';
+  $('#voile')?.remove();
+  const v = document.createElement('div'); v.className = 'voile'; v.id = 'voile';
+  v.innerHTML = `<section class="feuille" role="dialog" aria-label="Abonnement du salon" style="max-height:94vh;overflow-y:auto"><div class="poignee"></div>
+    <h2 style="margin:0 0 8px;font-size:24px">Abonnement du salon</h2>
+    <div class="frais-salon"><i class="fa-solid fa-map-location-dot"></i><span>Pendant un mois, votre salon est <b>affiché sur la carte</b> des clients, et ils peuvent choisir de venir s’y faire coiffer.</span></div>
+    <div class="champ"><span>Je paie en</span>
+      <div class="choix-ligne" id="salon-devise">
+        <button type="button" data-a="salon_devise" data-v="USD">$ Dollar<small>${f.abonnement_usd} $ / mois</small></button>
+        <button type="button" data-a="salon_devise" data-v="CDF">FC Franc congolais<small>${fc(f.abonnement_fc)} / mois</small></button></div></div>
+    <div class="champ"><span>Payer avec</span>
+      <div class="choix-ligne" id="salon-reseau" style="grid-auto-flow:row;grid-template-columns:1fr 1fr">
+        ${RESEAUX.map(r => `<button type="button" data-a="salon_reseau" data-v="${r.code}">${esc(r.nom)}<small>${esc(r.sous)}</small></button>`).join('')}</div></div>
+    <label class="champ"><span>Numéro Mobile Money</span><input id="salon-tel" type="tel" inputmode="tel" placeholder="Ex. 0812345678" value="${SAL.tel && SAL.tel.length === 9 ? '0' + SAL.tel : ''}"></label>
+    <button class="btn btn-jaune" data-a="payer_abonnement" data-v="${id}"><i class="fa-solid fa-lock"></i> <span id="txt-payer-salon"></span></button>
+    <button class="btn btn-lien" style="width:100%;color:var(--gris)" data-a="fermer_voile">Annuler</button></section>`;
+  v.onclick = ev => { if (ev.target === v) v.remove(); };
+  document.body.appendChild(v);
+  $('#salon-tel').oninput = e => { SAL.tel = tel9(e.target.value); if (!SAL.choixManuel) { SAL.op = reseauDuNumero(SAL.tel); majAbonnement(); } };
+  majAbonnement();
+});
+function majAbonnement() {
+  const f = SAL.frais;
+  document.querySelectorAll('#salon-devise button').forEach(b => b.classList.toggle('actif', b.dataset.v === SAL.devise));
+  document.querySelectorAll('#salon-reseau button').forEach(b => b.classList.toggle('actif', b.dataset.v === SAL.op));
+  const t = $('#txt-payer-salon'); if (t) t.textContent = `Payer ${SAL.devise === 'USD' ? f.abonnement_usd + ' $' : fc(f.abonnement_fc)} pour un mois`;
+}
+// les mêmes boutons servent au formulaire du salon et à l'abonnement
+const majFormSalonAvant = majFormSalon;
+majFormSalon = () => { if ($('[data-a=payer_abonnement]')) majAbonnement(); else majFormSalonAvant(); };
+ACTIONS.payer_abonnement = el => tenter(async () => {
+  SAL.tel = tel9($('#salon-tel').value);
+  if (SAL.tel.length !== 9) throw new Error('Entrez votre numéro Mobile Money (9 chiffres après 0).');
+  if (!SAL.op) throw new Error('Choisissez votre réseau Mobile Money.');
+  const f = SAL.frais, prix = SAL.devise === 'USD' ? f.abonnement_usd + ' $' : fc(f.abonnement_fc);
+  const p = await appelPaiement({ action: 'abonnement', salon: Number(el.dataset.v), devise: SAL.devise, operateur: SAL.op, telephone: '243' + SAL.tel });
+  if (p.redirection) window.open(p.redirection, '_blank');
+  if (p.statut === 'echoue') throw new Error(p.erreur || 'Paiement refusé : l’abonnement n’a pas été payé.');
+  if (p.statut === 'reussi') return aboPaye(p.test);
+  attendrePaiementSalon(p.id, p.delai || 60, { prix });
+}, el);
+async function aboPaye(test) {
+  $('#voile')?.remove();
+  E.profil = await chargerProfil() || E.profil;
+  const s = E.profil.coiffeur && E.profil.coiffeur.salon;
+  toast(`Abonnement payé${test ? ' (test)' : ''} : votre salon est visible sur la carte${s && s.abonne_jusqu ? ' jusqu’au ' + dateFr(s.abonne_jusqu) : ''}.`);
+  VOIX.dire('Abonnement payé. Votre salon est visible sur la carte.');
+  if (C.onglet === 'profil') pageProfil();
+}
 </script>
 <!-- ===== Nywele · partie React (barre PWA : hors ligne, installation, mise à jour) ===== -->
 <style>
